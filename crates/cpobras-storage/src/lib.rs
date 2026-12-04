@@ -248,7 +248,10 @@ impl LocalStore {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM projects WHERE NOT EXISTS(SELECT 1 FROM entity_archives a WHERE a.kind='project' AND a.entity_id=projects.id) ORDER BY name, id")?;
+            .prepare("SELECT p.id FROM projects p
+                      LEFT JOIN management_records m ON m.project_id=p.id AND m.kind='project_profile'
+                      WHERE NOT EXISTS(SELECT 1 FROM entity_archives a WHERE a.kind='project' AND a.entity_id=p.id)
+                      ORDER BY COALESCE(m.name, p.name), p.id")?;
         let ids = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut projects = Vec::new();
         for id in ids {
@@ -277,6 +280,16 @@ impl LocalStore {
     }
 
     pub fn save_project(&self, project: &Project) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        self.save_project_inner(project)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn save_project_inner(&self, project: &Project) -> Result<()> {
         if self.get_client(project.client_id)?.is_none() {
             return Err(StorageError::InvalidValue(
                 "Seleccioná una persona habilitada como cliente".into(),
@@ -314,6 +327,11 @@ impl LocalStore {
                 currency
             ],
         )?;
+        self.conn.execute(
+            "UPDATE management_records SET name=?1, revision=revision+1
+             WHERE kind='project_profile' AND project_id=?2 AND name<>?1",
+            params![project.name, project.id.to_string()],
+        )?;
         Ok(())
     }
 
@@ -321,7 +339,9 @@ impl LocalStore {
         let row = self
             .conn
             .query_row(
-                "SELECT client_id, name, currency FROM projects WHERE id=?1",
+                "SELECT p.client_id, COALESCE(m.name, p.name), p.currency FROM projects p
+                 LEFT JOIN management_records m ON m.project_id=p.id AND m.kind='project_profile'
+                 WHERE p.id=?1",
                 [id.to_string()],
                 |row| {
                     Ok((

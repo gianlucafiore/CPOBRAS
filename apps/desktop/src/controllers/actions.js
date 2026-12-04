@@ -1,6 +1,6 @@
 import { uiText } from "../services/interface-language.js";
 import { e, dateToday, kindName, kindBadge, field, select, btn } from "../components/helpers.js";
-export function createActions({ invoke, state, currentProject, currentEstimate, currentLine, editable, projectName, clientName, loadCollections, loadEstimates, loadEstimate, loadPanel, openProject, openEstimate, reloadCatalog, refreshResource, refreshAnalysis, render, renderSelection = render, openModal, closeModal, document, window, FormData }) {
+export function createActions({ invoke, state, currentProject, currentEstimate, currentLine, editable, projectName, clientName, loadCollections, loadEstimates, loadEstimate, loadPanel, openProject, openEstimate, reloadCatalog, refreshResource, refreshAnalysis, refreshProjectProfile, render, renderSelection = render, openModal, closeModal, document, window, FormData }) {
 async function handleSubmit(form) {
   const kind = form.dataset.kind;
   const data = new FormData(form), v = key => String(data.get(key) ?? "").trim();
@@ -19,9 +19,6 @@ async function handleSubmit(form) {
   } else if (kind === "estimate") {
     const created = await invoke("create_estimate", { projectId: state.projectId, title: v("title") });
     state.estimateId = created.id;
-    state.lastBudgetByProject ||= {};
-    state.lastBudgetByProject[state.projectId] = created.id;
-    try {window?.localStorage?.setItem("cpobras:last-budget:"+(state.database?.scope ? state.database.scope + ":" : "")+state.projectId,created.id);} catch {}
     state.view = "workspace";
   } else if (kind === "section") {
     const savedSection = await invoke("save_budget_section", { id: item.id || null, estimateId, code: v("code"), title: v("title"), parentId: v("parentId") || null, position: Number(v("position")) });
@@ -108,6 +105,7 @@ async function handleSubmit(form) {
   }
   state.modal = null;
   await loadCollections();
+  if (kind === "project" && state.view === "management" && state.projectId) await refreshProjectProfile?.();
   if (["workspace","budget-tools"].includes(state.view) && state.projectId) {
     await loadEstimates();
     await loadEstimate();
@@ -180,7 +178,16 @@ async function act(button) {
   if (action === "select-line") {
     state.selectedLineId = button.dataset.id; state.selectedSectionId=state.assignments[state.selectedLineId]||null; await loadPanel(); renderSelection(); return;
   }
-  if (action === "select-section") {state.selectedSectionId=button.dataset.id;state.selectedLineId=null;await loadPanel();renderSelection();return;}
+  if (action === "select-section") {
+    state.selectedSectionId = button.dataset.id;
+    state.selectedLineId = null;
+    state.panel = "section";
+    const loading = loadPanel();
+    renderSelection();
+    await loading;
+    renderSelection();
+    return;
+  }
   if (action === "panel") {
     state.panel = button.dataset.panel; await loadPanel(); render(); return;
   }

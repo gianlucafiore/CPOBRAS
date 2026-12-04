@@ -23,9 +23,8 @@ export function createEntityActions({invoke,state,loadCollections,loadEstimates,
   await invoke("set_entity_archived",{kind,id,archived:true});
   if(kind==='project') {
    if(state.projectId===id){state.projectId=null;state.estimateId=null;state.estimates=[];state.lines=[];state.view='projects';}
-   delete state.lastBudgetByProject?.[id];await loadCollections();
+   await loadCollections();
   }else if(kind==='estimate'){
-   if(state.lastBudgetByProject?.[state.projectId]===id)delete state.lastBudgetByProject[state.projectId];
    if(state.estimateId===id)state.estimateId=null;
    await loadEstimates();await openProject(state.projectId);
   }else{if(state.selectedAnalysisId===id){state.selectedAnalysisId=null;state.detail=null;}await reloadCatalog();}

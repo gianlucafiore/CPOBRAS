@@ -1,6 +1,7 @@
 import { uiText, uiHtml, currentInterfaceLanguage } from "../services/interface-language.js";
 import {dailyOutputField} from "./resource-productivity.js";
 import { resourcePicker } from "./resource-picker.js";
+import { budgetLinePdfDialog } from "./budget-line-export.js";
 import { money, numeric, sumDecimals, absoluteDecimal } from "../decimal.js";
 import {
   e,
@@ -25,6 +26,7 @@ export function createModalRenderer({
 }) {
   function modalMarkup() {
     const modal = state.modal;
+    if (modal.kind === "budget-lines-pdf") return budgetLinePdfDialog(modal.record);
     const kind = modal.kind,
       item = modal.record || {};
     let title = "",

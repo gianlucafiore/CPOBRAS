@@ -253,6 +253,8 @@ const viewActions = new Set(["memory-preview",
   "plan-edit",
   "plan-view",
   "plan-export-pdf",
+  "budget-lines-pdf",
+  "budget-lines-xlsx",
   "budget-resources-xlsx",
   "budget-resources-pdf",
   "plan-gantt-prev",
@@ -297,10 +299,11 @@ const viewActions = new Set(["memory-preview",
 export function remoteActionAllowed(state, button) {
   if (!state.remoteProject) return true;
   const a = button.dataset.action;
+  if (a === "close-modal" && state.modal?.kind === "budget-lines-pdf") return true;
   if (!viewActions.has(a)) return false;
   const p = permissionsFor(state);
   if (["ops-cert-contract","ops-cert-contract-close"].includes(a) && !p.subcontracts) return false;
-  if (a === "open-workspace" && !p.budget) return false;
+  if (["open-workspace", "budget-lines-pdf", "budget-lines-xlsx"].includes(a) && !p.budget) return false;
   if(a === "agreement-open" && !p.price)return false;
   if(["plan-finance-conditions","plan-overview-refresh"].includes(a) && !p.accounting)return false;
   if (a === "open-price-determination" && !p.price) return false;
@@ -369,7 +372,7 @@ export function protectRemoteControls(root, state) {
         option.hidden = true;
     }
   for (const submit of root.querySelectorAll("form button[type=submit]"))
-    if (state.view !== "budget-printing") submit.disabled = true;
+    if (state.view !== "budget-printing" && !(p.budget && submit.form?.id === "budget-lines-pdf-form")) submit.disabled = true;
   for (const node of root.querySelectorAll("[draggable=true]"))
     node.draggable = false;
   if (!p.accounting)

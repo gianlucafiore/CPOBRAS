@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "cpobras-desktop"
-version = "26.1.1"
+version = "26.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

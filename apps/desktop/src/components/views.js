@@ -3,6 +3,8 @@ import { interfaceText } from "../services/interface-language.js";
 import {priceCostFactor,priceRowRate,priceRowLabel} from "../services/price-summary.js";
 import { budgetNumbering } from "../services/budget-numbering.js";
 import { entityActions } from "./entity-actions.js";
+import { budgetLineExportButtons } from "./budget-line-export.js";
+import { budgetSectionMarkup } from "./budget-section-summary.js";
 const appLogo = new URL("../../src-tauri/icons/icon.png", import.meta.url).href;
 import { helpBox } from "./help.js";
 import { money, numeric, sumDecimals, absoluteDecimal, compareDecimals } from "../decimal.js";
@@ -40,6 +42,14 @@ export function createViews({
       "price-determination":"Determinación de precio"}[state.view];
     const budget =
       work && Boolean(state.estimateId) && state.view !== "management";
+    const estimateTitle = budget && [
+      "workspace",
+      "price-determination",
+      "planning",
+      "operations",
+      "budget-tools",
+      "budget-printing",
+    ].includes(state.view) ? e(currentEstimate()?.title) : "";
     const active =
       state.modal?.kind === "backups"
         ? "backups"
@@ -55,9 +65,10 @@ export function createViews({
     <header class="app-header">
       <div class="brand"><img class="brand-mark" src="${appLogo}" alt="${uiHtml("Yacaré de CPOBRAS")}"><b>CPOBRAS</b><small>${t("estudio de costos")}</small></div>
       <nav class="history-nav" aria-label="${t("Historial de vistas")}"><button class="btn tiny" data-action="history-back" title="${t("Atrás")}" aria-label="${t("Atrás")}" ${state.canGoBack ? "" : "disabled"}>←</button><button class="btn tiny" data-action="history-forward" title="${t("Adelante")}" aria-label="${t("Adelante")}" ${state.canGoForward ? "" : "disabled"}>→</button></nav>
+      <div class="header-context">
       <div class="context-title">${
         work
-          ? `<span>${t("Inicio / Obras")}</span><i class="breadcrumb-arrow">›</i><span>${e(currentProject()?.name)}</span>${budget ? `<i class="breadcrumb-arrow">›</i><span>${e(currentEstimate()?.title)}</span>` : ""}${sectionName ? `<i class="breadcrumb-arrow">›</i><b>${t(sectionName)}</b>` : ""}`
+          ? `<span>${t("Inicio / Obras")}</span><i class="breadcrumb-arrow">›</i><span data-project-context-name>${e(currentProject()?.name)}</span>${budget ? `<i class="breadcrumb-arrow">›</i><span>${e(currentEstimate()?.title)}</span>` : ""}${sectionName ? `<i class="breadcrumb-arrow">›</i><b>${t(sectionName)}</b>` : ""}`
           : `<b>${t({
                 "price-determination": "Determinación de precio",
                 operations: "Gestión de obra",
@@ -78,6 +89,8 @@ export function createViews({
                 analyses: "Biblioteca de ACU",
               }[state.view] || "")}</b>`
       }</div>
+      ${estimateTitle ? `<div class="header-estimate"><strong class="active-estimate-title" title="${estimateTitle}">${estimateTitle}</strong></div>` : ""}
+      </div>
       <div class="header-right">
       ${!work && ["projects","app-options"].includes(state.view) ? `<button class="btn" data-action="app-options-open">${t("Opciones")}</button>` : ""}
       ${
@@ -93,7 +106,7 @@ export function createViews({
           ? `<button class="menu-item" data-action="go-home">${t("← Inicio")}</button>${[
               [
                 "open-management",
-                budget ? "← Volver al proyecto" : "Proyecto",
+                "Proyecto",
                 "management",
               ],
               ["open-workspace", "Presupuesto", "workspace"],
@@ -194,7 +207,7 @@ export function createViews({
       const own = (groups.get(section.id) || [])
         .map((line) => lineRow(line, numbering.lines.get(line.id), depth))
         .join("");
-      return `<tr class="section-row ${state.selectedSectionId === section.id ? "selected" : ""}" data-drop-section="true" data-action="select-section" data-id="${e(section.id)}" data-searchable="${e((section.code + " " + section.title).toLowerCase())}" style="--budget-depth:${depth}">
+      return `<tr class="section-row ${state.selectedSectionId === section.id ? "selected" : ""}" data-drop-section="true" data-action="select-section" data-id="${e(section.id)}" data-searchable="${e((section.code + " " + section.title).toLowerCase())}" style="--budget-depth:${depth}" tabindex="0">
       <td colspan="2"><div class="budget-section-label">
         <button type="button" class="section-drag-handle" draggable="${editable()}" aria-label="${uiHtml("Arrastrar rubro {0}", [section.title])}" title="${uiHtml("Arrastrar rubro · Alt + ↑ / ↓ para reordenar")}" ${locked()}>⋮⋮</button>
         <span class="budget-order-code">${e(numbering.sections.get(section.id))}</span><span aria-hidden="true">▾</span>
@@ -234,6 +247,7 @@ export function createViews({
           <span class="pane-title">${uiHtml("PRESUPUESTO")} <em>${state.lines.length} ${uiHtml("partidas ·")} ${state.sections.length} ${uiHtml("rubros")}</em></span>
           <span class="grow"></span>
           <input class="search-compact" placeholder="${uiHtml("⌕ Buscar partida...")}" data-search value="${e(state.search)}" aria-label="${uiHtml("Buscar partida")}">
+          ${budgetLineExportButtons(!est)}
           <button class="icon-btn" data-action="edit-line" title="${uiHtml("Editar partida seleccionada")}" ${locked()}>✎</button>
           <button class="icon-btn" data-action="delete-line" aria-label="${uiHtml("Eliminar partida")}" title="${uiHtml("Eliminar partida")}" ${locked()}>🗑</button>
         </div>
@@ -246,17 +260,38 @@ export function createViews({
         <div class="grid-bottom"><span>${est?.title ? e(est.title) : uiHtml("Sin presupuesto")}</span><span>${uiHtml("DIRECTO")} <strong>${e(est?.currency || "")} ${money(state.totals?.direct)}</strong></span></div>
       </section>
       <section class="detail-pane">
-        <div class="detail-tab-groups">
-        ${[['Partida seleccionada',[['acu','ACU'],['takeoffs','Metrados']]],['Presupuesto',[['memory','Memoria descriptiva'],['resources','Insumos'],['direct-costs','Gastos Directos'],['summary','Resumen']]]].map(([label,tabs])=>`<div class="detail-tabs" role="tablist" aria-label="${uiHtml(label)}"><span class="detail-tab-scope">${uiHtml(label)}</span>${tabs.map(([key,title])=>`<button role="tab" aria-selected="${state.panel===key}" data-action="panel" data-panel="${key}" class="tab ${state.panel===key?'active':''}">${uiHtml(title)}</button>`).join('')}</div>`).join('')}
-        </div>
-        <div class="detail-content">${helpBox(state.panel, true)}${rightPanel()}</div>
+        <div class="detail-tab-groups">${detailTabs()}</div>
+        <div class="detail-content">${detailContent()}</div>
       </section>
     </div>
   </section>`);
   }
 
+  function selectedSection() {
+    return !state.selectedLineId && state.sections.find(section => section.id === state.selectedSectionId);
+  }
+
+  function detailTabs() {
+    const selection = selectedSection()
+      ? [uiText("Rubro seleccionado"), [["section", uiText("Desglose")]]]
+      : [uiText("Partida seleccionada"), [["acu", uiText("ACU")], ["takeoffs", uiText("Metrados")]]];
+    const budget = [uiText("Presupuesto"), [["memory", uiText("Memoria descriptiva")], ["resources", uiText("Insumos")], ["direct-costs", uiText("Gastos Directos")], ["summary", uiText("Resumen")]]];
+    return [selection, budget].map(([label, tabs]) => `<div class="detail-tabs" role="tablist" aria-label="${e(label)}"><span class="detail-tab-scope">${e(label)}</span>${tabs.map(([key, title]) => `<button role="tab" aria-selected="${state.panel === key}" data-action="panel" data-panel="${key}" class="tab ${state.panel === key ? "active" : ""}">${e(title)}</button>`).join("")}</div>`).join("");
+  }
+
+  function detailContent() {
+    return (state.panel === "section" ? "" : helpBox(state.panel, true)) + rightPanel();
+  }
+
   function rightPanel() {
     const line = currentLine();
+    if (state.panel === "section") {
+      const section = selectedSection();
+      if (section) {
+        const summary = state.sectionSummary?.sectionId === section.id ? state.sectionSummary : null;
+        return budgetSectionMarkup(section, summary, String(currentEstimate()?.currency ?? "").toUpperCase());
+      }
+    }
     if (state.panel === "memory") return memoryMarkup();
     if (state.panel === "direct-costs") return directCostsMarkup();
     if (state.panel === "summary") return summaryPane();
@@ -335,7 +370,7 @@ export function createViews({
       rows = state.projects
         .map(
           (p) =>
-            `<tr data-searchable="${e((p.name + " " + (p.organization_name || "") + " " + clientName(p.client_id)).toLowerCase())}"><td><strong>${e(p.name)}</strong></td><td>${e(p.organization_name || "—")}${p.read_only ? (" <span class=\"organization-badge external\">" + uiHtml("Externa · solo lectura") + "</span>") : ""}</td><td>${e(clientName(p.client_id))}</td><td>${e(p.currency === "Usd" ? "USD" : "ARS")}</td><td class="actions-cell"><button class="btn tiny" data-action="edit-project" data-id="${e(p.id)}" ${p.read_only ? "disabled" : ""}>${uiHtml("Editar")}</button><button class="btn tiny primary" data-action="open-project" data-id="${e(p.id)}">${uiHtml("Abrir ›")}</button></td></tr>`,
+            `<tr data-searchable="${e((p.name + " " + (p.organization_name || "") + " " + clientName(p.client_id)).toLowerCase())}"><td><strong>${e(p.name)}</strong></td><td>${e(p.organization_name || "—")}${p.read_only ? (" <span class=\"organization-badge external\">" + uiHtml("Externa · solo lectura") + "</span>") : ""}</td><td>${e(clientName(p.client_id))}</td><td>${e(p.currency === "Usd" ? "USD" : "ARS")}</td><td class="actions-cell"><button class="btn tiny" data-action="open-project-dashboard" data-id="${e(p.id)}" ${p.read_only ? "disabled" : ""}>${uiHtml("Editar")}</button><button class="btn tiny primary" data-action="open-project" data-id="${e(p.id)}">${uiHtml("Abrir ›")}</button></td></tr>`,
         )
         .join("");
       rows += (state.externalProjects || [])
@@ -402,5 +437,5 @@ export function createViews({
   </main>`);
   }
 
-  return { workspace, listViews, chrome, rightPanel };
+  return { workspace, listViews, chrome, detailTabs, detailContent };
 }

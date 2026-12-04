@@ -4136,7 +4136,7 @@ fn inline_quotes_awards_partial_receipts_and_payments_keep_independent_balances(
     assert_eq!(status[0].lines[0].remaining, 4.into());
     let mut payment = operation(p.id, "payment");
     payment.number = String::new();
-    payment.date = "2026-12-01".into();
+    payment.date = order.date.clone();
     payment.reference_id = Some(order.id);
     payment.partner_id = Some(supplier);
     payment.amount = 10.into();

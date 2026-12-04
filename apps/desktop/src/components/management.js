@@ -1,4 +1,5 @@
-import { uiText, uiHtml } from "../services/interface-language.js";
+import { localizedError, uiText, uiHtml } from "../services/interface-language.js";
+import { projectsWithProfileNames } from "../services/workspace.js";
 import { entityActions } from "./entity-actions.js";
 import { createProjectDashboard } from "./project-dashboard.js";
 import { e, field, select } from "./helpers.js";
@@ -135,6 +136,7 @@ const fields = {
 export function createManagementWorkspace({
   invoke,
   state,
+  lastWorkedEstimate,
   render,
   document,
   FormData,
@@ -175,6 +177,55 @@ export function createManagementWorkspace({
     editing: null,
     events: [],
   };
+  let profile = null;
+  const currentProject = () => state.projects.find(project => project.id === state.projectId);
+  const activeProfile = () => state.view === "management" && !state.remoteProject && !currentProject()?.read_only &&
+    profile?.projectId === state.projectId && model.editing === profile?.draft ? profile : null;
+  const profileFields = fields.project_profile.map(([key]) => key);
+  const trimmed = value => String(value ?? "").trim();
+  const profileValues = item => JSON.stringify([
+    trimmed(item.name), trimmed(item.code), ...profileFields.map(key => trimmed(item.attributes?.[key])),
+  ]);
+  const editedProfile = session => profileValues(session.draft) !== profileValues(session.saved);
+  const profileMessage = session => {
+    if (session.status === "error") return session.error;
+    if (session.status === "pending") return uiText("Cambios pendientes");
+    if (session.status === "saving") return uiText("Guardando…");
+    if (session.status === "saved") return uiText("Guardado automáticamente");
+    return uiText("Guardado automático");
+  };
+  function showProfileStatus(session, status, error = "") {
+    session.status = status;
+    session.error = error;
+    const form = document.querySelector(".physical-profile-editor");
+    const feedback = form?.querySelector("[data-profile-save-status]");
+    if (feedback) {
+      feedback.textContent = profileMessage(session);
+      feedback.dataset.status = status;
+    }
+    const discard = form?.querySelector("[data-profile-discard]");
+    if (discard) discard.hidden = status !== "error";
+  }
+  function cancelProfileTimer(session) {
+    if (session?.timer != null) window.clearTimeout(session.timer);
+    if (session) session.timer = null;
+  }
+  function closeProfile() {
+    cancelProfileTimer(profile);
+    profile = null;
+    model.editing = null;
+  }
+  async function refreshProjectProfile() {
+    const projectId = state.projectId;
+    const records = await invoke("list_management_records", { kind: "project_profile", projectId });
+    if (state.view !== "management" || state.projectId !== projectId) return false;
+    model.catalogs.project_profile = [
+      ...(model.catalogs.project_profile || []).filter(record => record.project_id !== projectId),
+      ...records,
+    ];
+    if (!state.remoteProject) state.projects = projectsWithProfileNames(state.projects, records);
+    return true;
+  }
   const dashboard = createProjectDashboard({
     invoke,
     state,
@@ -183,22 +234,110 @@ export function createManagementWorkspace({
     window,
     FormData,
     onLocationSaved: refresh,
-    editProfile: () => {
+    editProfile: async () => {
+      if (!(await refreshProjectProfile())) return;
       model.kind = "project_profile";
       model.records = visibleRecords();
       model.mode = "directories";
       model.editing = structuredClone(
         model.records[0] || {
-          name:
-            state.projects.find((p) => p.id === state.projectId)?.name || "",
+          name: currentProject()?.name || "",
           attributes: {},
           revision: 0,
           project_id: state.projectId,
         },
       );
+      for (const [key, , type] of fields.project_profile) {
+        if (Array.isArray(type) && !type.some(([value]) => value === model.editing.attributes[key]))
+          model.editing.attributes[key] = type[0][0];
+      }
+      profile = { projectId: state.projectId, draft: model.editing, saved: structuredClone(model.editing), status: "idle", error: "", timer: null, flight: null };
     },
   });
+  function profileInput(target) {
+    const session = activeProfile();
+    if (!session || !target.closest?.(".physical-profile-editor")) return false;
+    const { name, value } = target;
+    if (typeof name !== "string") return false;
+    const field = name === "name" || name === "code" ? session.draft : session.draft.attributes;
+    const key = field === session.draft ? name : name.slice(5);
+    if (field !== session.draft && !(name.startsWith("attr-") && profileFields.includes(key))) return false;
+    if ((field[key] ?? "") === value) return true;
+    field[key] = value;
+    cancelProfileTimer(session);
+    if (session.flight || editedProfile(session)) {
+      showProfileStatus(session, "pending");
+      session.timer = window.setTimeout(() => { void flushProfile(); }, 450);
+    } else {
+      showProfileStatus(session, session.saved.id ? "saved" : "idle");
+    }
+    return true;
+  }
+  function profileFocusout(target) {
+    if (activeProfile()?.status === "pending" && target.closest?.(".physical-profile-editor")) void flushProfile();
+  }
+  async function flushProfile({ create = false } = {}) {
+    const session = activeProfile();
+    if (!session) return true;
+    cancelProfileTimer(session);
+    if (session.flight) return session.flight;
+    const { draft, projectId } = session;
+    session.flight = (async () => {
+      while (activeProfile() === session && (editedProfile(session) || (create && !session.saved.id))) {
+        const snapshot = structuredClone(draft);
+        const form = document.querySelector(".physical-profile-editor");
+        if (!trimmed(snapshot.name) || (form && !form.checkValidity())) {
+          showProfileStatus(session, "error", uiText("Completá o corregí los campos de la ficha para guardar."));
+          return false;
+        }
+        showProfileStatus(session, "saving");
+        try {
+          const attributes = { ...snapshot.attributes };
+          for (const key of profileFields) attributes[key] = trimmed(attributes[key]);
+          if (["address", "locality", "province"].some(key => attributes[key] !== trimmed(session.saved.attributes?.[key]))) {
+            delete attributes.address_lookup_status;
+            delete attributes.address_lookup_point;
+          }
+          session.id ||= snapshot.id || window.crypto.randomUUID();
+          const saved = await invoke("save_management_record", { record: {
+            id: session.id, kind: "project_profile", name: trimmed(snapshot.name), code: trimmed(snapshot.code),
+            revision: session.saved.revision, company_id: company() || snapshot.company_id || null,
+            parent_id: snapshot.parent_id || null, project_id: projectId,
+            client_id: snapshot.client_id || currentProject()?.client_id || null, attributes,
+          }});
+          if (activeProfile() !== session) return false;
+          session.saved = saved;
+          const project = currentProject();
+          if (project) {
+            project.name = saved.name;
+            const contextName = document.querySelector("[data-project-context-name]");
+            if (contextName && contextName.textContent !== saved.name) contextName.textContent = saved.name;
+          }
+          draft.id = saved.id;
+          draft.revision = saved.revision;
+          draft.attributes = { ...saved.attributes, ...Object.fromEntries(profileFields.map(key => [key, draft.attributes[key] ?? ""])) };
+          if (draft.code === snapshot.code) {
+            draft.code = saved.code;
+            const code = document.querySelector('.physical-profile-editor [name="code"]');
+            if (code && code.value === (snapshot.code ?? "")) code.value = saved.code;
+          }
+          const records = model.catalogs.project_profile || [];
+          model.catalogs.project_profile = [...records.filter(record => record.id !== saved.id), saved];
+          model.records = visibleRecords();
+          showProfileStatus(session, editedProfile(session) ? "pending" : "saved");
+        } catch (error) {
+          if (activeProfile() === session) showProfileStatus(session, "error", uiText("No se pudo guardar la ficha. {0}", [String(localizedError(error, state.language))]));
+          return false;
+        }
+      }
+      return true;
+    })();
+    try { return await session.flight; }
+    finally { session.flight = null; }
+  }
   async function refresh() {
+    const projectId = state.projectId;
+    const remoteProject = state.remoteProject;
     const kinds = Object.keys(directoryKinds);
     const values = await Promise.all(
       kinds.map((kind) =>
@@ -208,6 +347,9 @@ export function createManagementWorkspace({
     model.catalogs = Object.fromEntries(
       kinds.map((kind, index) => [kind, values[index]]),
     );
+    if (projectId && state.projectId === projectId && !remoteProject && !state.remoteProject) {
+      state.projects = projectsWithProfileNames(state.projects, model.catalogs.project_profile);
+    }
     model.records = visibleRecords();
     state.units = model.catalogs.unit;
     state.trades = model.catalogs.trade;
@@ -225,6 +367,7 @@ export function createManagementWorkspace({
       .map((record) => [record.id, record.name]),
   ];
   function profileEditor(item) {
+    const autosave = activeProfile();
     const attrs = item.attributes || {},
       main = [
         "building_type",
@@ -257,7 +400,7 @@ export function createManagementWorkspace({
       .map(input)
       .join(
         "",
-      )}${field(uiText("Código"), "code", item.code || "")}</div></details><input type="hidden" name="company_id" value="${e(item.company_id || "")}"><input type="hidden" name="parent_id" value="${e(item.parent_id || "")}"><input type="hidden" name="client_id" value="${e(item.client_id || state.projects.find((p) => p.id === state.projectId)?.client_id || "")}"><div class="compact-editor-actions"><button class="btn primary" type="submit">${uiHtml("Guardar ficha")}</button><button class="btn" type="button" data-action="manage-cancel">${uiHtml("Cancelar")}</button></div><p class="feature-error" role="alert"></p></form></main>`;
+      )}${field(uiText("Código"), "code", item.code || "")}</div></details><input type="hidden" name="company_id" value="${e(item.company_id || "")}"><input type="hidden" name="parent_id" value="${e(item.parent_id || "")}"><input type="hidden" name="client_id" value="${e(item.client_id || currentProject()?.client_id || "")}"><div class="compact-editor-actions">${autosave ? `<span class="profile-save-status" data-profile-save-status data-status="${autosave.status}" role="status">${e(profileMessage(autosave))}</span><button class="btn" type="button" data-action="manage-cancel" data-profile-discard ${autosave.status === "error" ? "" : "hidden"}>${uiHtml("Descartar pendientes")}</button>` : `<button class="btn" type="button" data-action="manage-cancel">${uiHtml("Cancelar")}</button>`}<button class="btn primary" type="submit">${uiHtml("Guardar ficha")}</button></div><p class="feature-error" role="alert"></p></form></main>`;
   }
   function markup() {
     const item = model.editing;
@@ -270,8 +413,10 @@ export function createManagementWorkspace({
       model.mode === "directories"
     )
       model.mode = "dashboard";
-    if (scoped() && model.mode === "dashboard")
-      return `<main class="feature-page"><div class="feature-toolbar"><h1>${uiHtml("Proyecto")}</h1>${(() => {const last=state.estimates.find(e=>e.id===state.lastBudgetByProject?.[state.projectId]);return last ? `<button class="btn primary" data-action="manage-dashboard-budget" data-id="${e(last.id)}">${uiHtml("Ir al presupuesto: {0}", [last.title])}</button>` : "";})()}<button class="btn primary" data-action="manage-dashboard-profile">${state.remoteProject ? uiHtml("Consultar ficha") : uiHtml("Editar proyecto")}</button>${state.remoteProject ? "" : entityActions("project",state.projectId,state.projects.find(p=>p.id===state.projectId)?.name||"obra")}</div>${dashboard.markup(model.catalogs)}</main>`;
+    if (scoped() && model.mode === "dashboard") {
+      const last = lastWorkedEstimate();
+      return `<main class="feature-page"><div class="feature-toolbar"><h1>${uiHtml("Proyecto")}</h1>${last ? `<button class="btn primary" data-action="manage-dashboard-budget" data-id="${e(last.id)}">${uiHtml("Ir al presupuesto: {0}", [last.title])}</button>` : ""}<button class="btn primary" data-action="manage-dashboard-profile">${state.remoteProject ? uiHtml("Consultar ficha") : uiHtml("Editar proyecto")}</button>${state.remoteProject ? "" : entityActions("project",state.projectId,state.projects.find(p=>p.id===state.projectId)?.name||"obra")}</div>${dashboard.markup(model.catalogs)}</main>`;
+    }
     return `<main class="feature-page"><div class="feature-toolbar">${scoped() ? ("<button class=\"btn\" data-action=\"manage-dashboard\">" + uiHtml("← Tablero de obra") + "</button>") : ""}<h1>${scoped() ? uiHtml("Datos de la obra") : organization() ? uiHtml("Directorios de {0}", [e(organization().name)]) : uiHtml("Directorios")}</h1>${select(
       uiText("Directorio"),
       "management-kind",
@@ -339,8 +484,9 @@ export function createManagementWorkspace({
       return;
     }
     if (action === "manage-dashboard") {
+      if (!(await flushProfile())) return;
       model.mode = "dashboard";
-      model.editing = null;
+      closeProfile();
       await dashboard.refresh();
     }
     if (action === "manage-directories") model.mode = "directories";
@@ -353,7 +499,7 @@ export function createManagementWorkspace({
       model.mode = "dashboard";
       dashboard.model.mapExpanded = false;
       model.kind = scoped() ? "project_profile" : "establishment";
-      model.editing = null;
+      closeProfile();
       model.events = [];
       model.records = [];
       model.catalogs = {};
@@ -373,12 +519,13 @@ export function createManagementWorkspace({
         model.records.find((record) => record.id === button.dataset.id),
       );
     if (action === "manage-cancel") {
+      const session = activeProfile();
       if (
-        state.pageDirty &&
-        !window.confirm(uiText("¿Descartar los cambios de la ficha?"))
+        (session ? editedProfile(session) : state.pageDirty) &&
+        !window.confirm(session ? uiText("¿Descartar los cambios pendientes de la ficha?") : uiText("¿Descartar los cambios de la ficha?"))
       )
         return;
-      model.editing = null;
+      closeProfile();
       state.pageDirty = false;
       if (scoped()) model.mode = "dashboard";
     }
@@ -410,6 +557,16 @@ export function createManagementWorkspace({
   }
   async function submit(form) {
     if (form.id === "project-attachment-form") return dashboard.submit(form);
+    if (activeProfile()) {
+      for (const target of form.elements) profileInput(target);
+      if (!(await flushProfile({ create: true }))) return;
+      closeProfile();
+      model.mode = "dashboard";
+      state.message = uiText("Ficha guardada");
+      await dashboard.refresh();
+      render();
+      return;
+    }
     const data = new FormData(form),
       value = (key) => String(data.get(key) || "").trim();
     const attributes = {
@@ -451,6 +608,10 @@ export function createManagementWorkspace({
     act,
     change,
     submit,
+    profileInput,
+    profileFocusout,
+    flushProfile,
+    refreshProjectProfile,
     model,
     afterRender: dashboard.afterRender,
     wheel: dashboard.wheel,

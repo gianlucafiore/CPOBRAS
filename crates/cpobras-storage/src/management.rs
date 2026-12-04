@@ -192,6 +192,10 @@ impl LocalStore {
             if self.get_project(id)?.is_none() {
                 return Err(invalid("Obra inexistente"));
             }
+            if record.kind == "project_profile" && self.project_organization(id)?.ownership != "own"
+            {
+                return Err(invalid("La obra externa es de solo lectura"));
+            }
         }
         if ["project_profile", "contract", "document"].contains(&record.kind.as_str())
             && record.project_id.is_none()
@@ -354,10 +358,20 @@ impl LocalStore {
             serde_json::to_string(&saved.attributes)?,
             saved.revision
         ];
-        let changed = self.conn.execute("INSERT INTO management_records(id,kind,name,code,company_id,parent_id,project_id,client_id,attributes_json,revision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(id) DO UPDATE SET name=excluded.name,code=excluded.code,company_id=excluded.company_id,parent_id=excluded.parent_id,project_id=excluded.project_id,client_id=excluded.client_id,attributes_json=excluded.attributes_json,revision=excluded.revision WHERE management_records.revision=excluded.revision-1",args)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute("INSERT INTO management_records(id,kind,name,code,company_id,parent_id,project_id,client_id,attributes_json,revision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(id) DO UPDATE SET name=excluded.name,code=excluded.code,company_id=excluded.company_id,parent_id=excluded.parent_id,project_id=excluded.project_id,client_id=excluded.client_id,attributes_json=excluded.attributes_json,revision=excluded.revision WHERE management_records.revision=excluded.revision-1",args)?;
         if changed != 1 {
             return Err(invalid("La ficha cambió; recargá antes de guardar"));
         }
+        if saved.kind == "project_profile" {
+            tx.execute(
+                "UPDATE projects SET name=?1 WHERE id=?2 AND name<>?1",
+                params![saved.name, saved.project_id.map(|id| id.to_string())],
+            )?;
+        }
+        tx.commit()?;
         Ok(saved)
     }
     pub fn change_events(&self, after: i64) -> Result<Vec<ChangeEvent>> {
@@ -478,5 +492,61 @@ mod tests {
         );
         assert_eq!(store.change_events(0).unwrap().len(), 2);
         store.verify_integrity().unwrap();
+    }
+
+    #[test]
+    fn project_and_profile_share_a_name_including_legacy_profiles() {
+        use cpobras_core::{Client, Currency, Project};
+
+        let mut store = LocalStore::in_memory().unwrap();
+        let client = Client {
+            id: Uuid::new_v4(),
+            name: "Comitente".into(),
+            cuit: None,
+        };
+        store.save_client(&client).unwrap();
+        let mut project = Project {
+            id: Uuid::new_v4(),
+            client_id: client.id,
+            name: "Nombre inicial".into(),
+            currency: Currency::Ars,
+        };
+        store.save_project(&project).unwrap();
+        let profile = store
+            .save_management_record(&ManagementRecord {
+                kind: "project_profile".into(),
+                name: "Nombre de la ficha".into(),
+                project_id: Some(project.id),
+                ..company()
+            })
+            .unwrap();
+        let raw_name: String = store
+            .conn
+            .query_row(
+                "SELECT name FROM projects WHERE id=?1",
+                [project.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_name, profile.name);
+
+        store
+            .conn
+            .execute(
+                "UPDATE projects SET name='Nombre anterior' WHERE id=?1",
+                [project.id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_project(project.id).unwrap().unwrap().name,
+            profile.name
+        );
+        assert_eq!(store.list_projects().unwrap()[0].name, profile.name);
+
+        project.name = "Nombre en datos de cliente".into();
+        store.save_project(&project).unwrap();
+        let renamed = store.management_record(profile.id).unwrap().unwrap();
+        assert_eq!(renamed.name, project.name);
+        assert_eq!(renamed.revision, profile.revision + 1);
     }
 }

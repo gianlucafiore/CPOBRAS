@@ -226,7 +226,7 @@ impl LocalStore {
                 [owner.id.to_string()],
             )?;
         }
-        self.save_project(project)?;
+        self.save_project_inner(project)?;
         self.conn.execute("INSERT INTO project_organizations(project_id,organization_id) VALUES (?1,?2) ON CONFLICT(project_id) DO UPDATE SET organization_id=excluded.organization_id",params![project.id.to_string(),organization.to_string()])?;
         Ok(())
     }

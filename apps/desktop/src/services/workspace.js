@@ -2,8 +2,48 @@ import { uiText } from "./interface-language.js";
 import {dateToday} from "../components/helpers.js";
 import {certificateReminderLead} from "../components/reminders.js";
 import {budgetResourceTotals,loadBudgetAnalyses} from "./budget-resources.js";
+import { budgetSectionSummary, linesInBudgetSection } from "./budget-section-summary.js";
+import { mayRead } from "./remote-workspace.js";
 import { sumDecimals } from "../decimal.js";
+
+export function projectsWithProfileNames(projects, profiles) {
+  const names = new Map(profiles.map(profile => [profile.project_id, profile.name?.trim()]));
+  return projects.map(project => {
+    const name = names.get(project.id);
+    return name && name !== project.name ? { ...project, name } : project;
+  });
+}
+
 export function createWorkspaceService({ invoke,globalInvoke=invoke, state, currentLine, render, window = globalThis.window }) {
+  const lastWorkedBudgets = new Map();
+  let panelRequest = 0;
+
+  function budgetHistoryKey() {
+    const scope = state.database?.scope;
+    const remote = state.remoteProject;
+    const database = scope ? `${scope}:` : "";
+    const share = remote ? `external:${remote.id}:` : "";
+    return `cpobras:last-budget:${database}${share}${state.projectId}`;
+  }
+
+  function lastWorkedEstimate() {
+    const key = budgetHistoryKey();
+    let id = lastWorkedBudgets.get(key);
+    if (!id) {
+      try { id = window?.localStorage?.getItem(key); } catch {}
+    }
+    return state.estimates.find(estimate => estimate.id === id);
+  }
+
+  async function loadLocalProjects() {
+    // Older local databases can have a different name in the saved profile.
+    const [projects, profiles] = await Promise.all([
+      globalInvoke("list_projects"),
+      globalInvoke("list_management_records", { kind: "project_profile", projectId: null }).catch(() => []),
+    ]);
+    return projectsWithProfileNames(projects, profiles);
+  }
+
   async function loadCollections() {
     if(state.remoteProject){
       const remote=state.remoteProject,d=remote.data;
@@ -29,7 +69,7 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
       state.remindersData,
     ] = await Promise.all([
       globalInvoke("list_clients"),
-      globalInvoke("list_projects"),
+      loadLocalProjects(),
       globalInvoke("list_resources"),
       globalInvoke("list_analyses"),
       globalInvoke("list_management_records", { kind: "unit", projectId: null }),
@@ -55,10 +95,12 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
       state.totals = null;
       state.detail = null;
       state.takeoffs = [];
+      state.sectionSummary = null;
       render();
       return;
     }
     const id = state.estimateId;
+    const historyKey = budgetHistoryKey();
     const [lines, sections, assignments, rates, totals, measured, pricing] = await Promise.all([
       invoke("list_estimate_lines", { estimateId: id }),
       invoke("list_budget_sections", { estimateId: id }),
@@ -87,21 +129,55 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
     state.totals = pricing.calculation
       ? {...pricing.calculation.breakdown,rows:pricing.calculation.rows}
       : {...totals,...(pricing.calculation_error && !state.remoteProject ? {pricing_error:pricing.calculation_error} : {})};
-    if (!state.lines.some((line) => line.id === state.selectedLineId))
+    const selectedSection = sections.some(section => section.id === state.selectedSectionId);
+    if (!selectedSection) state.selectedSectionId = null;
+    if ((!selectedSection || state.selectedLineId) && !lines.some(line => line.id === state.selectedLineId))
       state.selectedLineId = state.lines[0]?.id || null;
     await loadPanel();
+    if (state.estimateId === id && budgetHistoryKey() === historyKey) {
+      lastWorkedBudgets.set(historyKey, id);
+      try { window?.localStorage?.setItem(historyKey, id); } catch {}
+    }
     render();
   }
   async function loadPanel() {
-    const line = currentLine(),
-      panel = state.panel,
-      estimateId = state.estimateId;
+    const request = ++panelRequest;
+    const line = currentLine(), sectionId = state.selectedSectionId;
+    if (state.panel === "section" && (line || !sectionId))
+      state.panel = mayRead(state, "resources") ? "acu" : "takeoffs";
+    const { panel, estimateId } = state;
     const current = () =>
+      panelRequest === request &&
       state.selectedLineId === (line?.id || null) &&
+      state.selectedSectionId === sectionId &&
       state.panel === panel &&
       state.estimateId === estimateId;
     state.detail = null;
     state.takeoffs = [];
+    state.sectionSummary = null;
+    if (panel === "section" && estimateId) {
+      const lines = linesInBudgetSection(sectionId, state.sections, state.lines, state.assignments);
+      const total = sumDecimals(lines.map(line => line.total));
+      if (!mayRead(state, "resources")) {
+        state.sectionSummary = { sectionId, status: "restricted", total };
+        return;
+      }
+      state.sectionSummary = { sectionId, status: "loading", total };
+      try {
+        const [analyses, prices] = await Promise.all([
+          loadBudgetAnalyses(invoke, lines),
+          lines.some(line => line.analysis_id) ? invoke("get_estimate_resource_prices", { estimateId }) : {},
+        ]);
+        if (current()) state.sectionSummary = {
+          sectionId,
+          status: lines.length ? "ready" : "empty",
+          ...budgetSectionSummary(lines, analyses, state.resources, prices),
+        };
+      } catch {
+        if (current()) state.sectionSummary = { sectionId, status: "error", total };
+      }
+      return;
+    }
     if (["acu", "resources"].includes(panel) && estimateId) {
       const prices = await invoke("get_estimate_resource_prices", {
         estimateId,
@@ -115,7 +191,7 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
         state.estimateRequiredResourceIds = state.estimateResourceTotals.map(r=>r.resource_id);
       }
     }
-    if (["acu", "resources"].includes(state.panel) && line?.analysis_id) {
+    if (["acu", "resources"].includes(panel) && line?.analysis_id) {
       try {
         const detail = await invoke("get_analysis_details", {
           analysisId: line.analysis_id,
@@ -143,6 +219,7 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
       totals: null,
       detail: null,
       takeoffs: [],
+      sectionSummary: null,
       selectedLineId: null,
       selectedSectionId: null,
       pricePreview: null,
@@ -163,9 +240,6 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
     state.panel = state.remoteProject?.data.permissions?.resources===false?"takeoffs":"acu";
     state.selectedLineId = null;
     await loadEstimates();
-    state.lastBudgetByProject ||= {};
-    try {const last=window?.localStorage?.getItem("cpobras:last-budget:"+(state.database?.scope ? state.database.scope + ":" : "")+id);if(state.estimates.some(e=>e.id===last))state.lastBudgetByProject[id]=last;} catch {}
-
     state.search = "";
     await loadEstimate();
   }
@@ -175,11 +249,6 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
     clearBudget();
     state.selectedSectionId = null;
     state.estimateId = id || null;
-    state.lastBudgetByProject ||= {};
-    if (id) {
-      state.lastBudgetByProject[state.projectId] = id;
-      try {window?.localStorage?.setItem("cpobras:last-budget:"+(state.database?.scope ? state.database.scope + ":" : "")+state.projectId,id);} catch {}
-    }
     state.view = "workspace";
     state.selectedLineId = selectedLineId;
     state.panel = "acu";
@@ -211,6 +280,7 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
     loadEstimate,
     loadPanel,
     clearBudget,
+    lastWorkedEstimate,
     openProject,
     openEstimate,
     reloadCatalog,

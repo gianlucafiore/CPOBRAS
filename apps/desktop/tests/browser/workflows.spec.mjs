@@ -17,6 +17,7 @@ async function bridge(page, options={}) {
   let backupSettings={directory:'/data/CPOBRAS/backups',enabled:false,interval_minutes:60,last_success:null,last_file:null,last_error:null};const backupCopies=[];
 
   const estimate = { id: "estimate-1", title: "Presupuesto inicial", currency: "ARS", issued: Boolean(fixture.issued) };
+  const archivedEstimateIds = new Set();
   const totals = { direct: "200", general_expenses: "0", financial_expenses: "0", profit: "0", discount: "0", taxable_subtotal: "200", taxes: "0", total: "200" };
   const makePriceRow=(label,kind,role,percent='0')=>({id:crypto.randomUUID(),label,kind,role,enabled:true,subtract:false,percent,amount:'0',detail_mode:'reference',reference_percent:percent,items:[]});
   let priceDefinition={rows:[makePriceRow('Gastos generales','detailed','overhead'),makePriceRow('Beneficio','percent_direct','profit'),makePriceRow('Subtotal','subtotal','other'),makePriceRow('IVA','percent_subtotal','tax')]},priceRevision=0;const priceTemplates=[];
@@ -58,6 +59,45 @@ async function bridge(page, options={}) {
   }
   if(fixture.inclusion){for(const l of lines){l.unit_cost='400';l.total=String(Number(l.quantity)*400);}totals.direct=String(lines.reduce((n,l)=>n+Number(l.total),0));totals.total=totals.direct;}
   const resourcePrices={};const templates=[];
+  if (fixture.sectionSummary) {
+    sections.push(
+      { id: "preliminares", code: "01", title: "Preliminares", parent_id: null, position: 0 },
+      { id: "zapatas", code: "01.01", title: "Zapatas", parent_id: "preliminares", position: 0 },
+      { id: "estructura", code: "02", title: "Estructura", parent_id: null, position: 1 },
+      { id: "cubierta", code: "03", title: "Cubierta", parent_id: null, position: 2 },
+    );
+    resources[0].price = "20";
+    resources.push(
+      { id: "labor", code: "MO-1", description: "Oficial", unit: "h", kind: "labor", price: "20" },
+      { id: "pump", code: "SUB-1", description: "Bombeo tercerizado", unit: "serv", kind: "subcontract", price: "50" },
+      { id: "excavator", code: "EQ-1", description: "Excavadora", unit: "h", kind: "equipment", price: "15" },
+      { id: "sand", code: "MAT-2", description: "Arena", unit: "m³", kind: "material", price: "50" },
+    );
+    const component = (resource, quantity) => ({
+      resource_id: resource.id, description: resource.description, unit: resource.unit, kind: resource.kind,
+      quantity, unit_price: resource.price, total: String(Number(quantity) * Number(resource.price)),
+    });
+    const setAnalysis = (item, components) => {
+      lineDetails[item.analysis_id] = {
+        is_line_owned: true, description: item.description, unit: item.unit, unit_cost: item.unit_cost, components,
+      };
+    };
+    Object.assign(line, { analysis_id: "acu-hormigon", unit_cost: "100", total: "200" });
+    const revoque = { ...line, id: "revoque", description: "Revoque", quantity: "3", unit_cost: "20", total: "60", analysis_id: "acu-revoque" };
+    const manual = { ...line, id: "manual", description: "Ajuste manual", quantity: "1", unit_cost: "140", total: "140", analysis_id: null };
+    const outside = { ...line, id: "other", description: "Relleno", quantity: "1", unit_cost: "100", total: "100", analysis_id: "acu-relleno" };
+    lines.push(revoque, manual, outside);
+    setAnalysis(line, [component(resources[0], "2"), component(resources[1], "1"), component(resources[2], "0.5"), component(resources[3], "1")]);
+    setAnalysis(revoque, [component(resources[0], "1")]);
+    setAnalysis(outside, [component(resources[4], "2")]);
+    assignments.push(
+      { line_id: line.id, section_id: "preliminares" },
+      { line_id: revoque.id, section_id: "zapatas" },
+      { line_id: manual.id, section_id: "zapatas" },
+      { line_id: outside.id, section_id: "estructura" },
+    );
+    totals.direct = totals.taxable_subtotal = totals.total = "500";
+  }
   const sourceProject={...project,id:'source-project',name:'Obra modelo'};
   const sourceDocument={format_version:1,currency:'Ars',title:'Modelo de cómputo',rates:{},line_analyses:[],sections:[{id:'src-parent',parent_id:null,code:'01',title:'Estructura modelo',position:0},{id:'src-child',parent_id:'src-parent',code:'01.01',title:'Terminaciones modelo',position:1},{id:'src-other',parent_id:null,code:'02',title:'Otros modelo',position:2},{id:'src-empty',parent_id:null,code:'03',title:'Rubro vacío',position:3}],lines:[{id:'src-a',description:'Columna modelo',unit:'m³',quantity:'2',unit_cost_snapshot:'10',analysis_id:null},{id:'src-b',description:'Muro modelo',unit:'m²',quantity:'6',unit_cost_snapshot:'20',analysis_id:null},{id:'src-c',description:'Pintura modelo',unit:'m²',quantity:'3',unit_cost_snapshot:'30',analysis_id:null}],assignments:[['src-a','src-parent'],['src-b','src-child'],['src-c','src-other']],formulas:[{line_id:'src-a',expression:'x',variables:{x:'2'}}],takeoffs:[{line_id:'src-b',factor:'2',length:'3',width:'1',height:'1',sign:1,position:0,note:'Pared'}]};
   function patternPart(source,selection){const d=structuredClone(source),sectionIds=new Set(selection.section_ids),lineIds=new Set(selection.line_ids);let previous=-1;while(previous!==sectionIds.size){previous=sectionIds.size;for(const r of d.sections)if(sectionIds.has(r.parent_id))sectionIds.add(r.id);}for(const[l,r]of d.assignments)if(sectionIds.has(r))lineIds.add(l);for(const[l,r]of d.assignments)if(lineIds.has(l))sectionIds.add(r);previous=-1;while(previous!==sectionIds.size){previous=sectionIds.size;for(const r of d.sections)if(sectionIds.has(r.id)&&r.parent_id)sectionIds.add(r.parent_id);}d.lines=d.lines.filter(l=>lineIds.has(l.id));d.sections=d.sections.filter(r=>sectionIds.has(r.id));d.assignments=d.assignments.filter(([l])=>lineIds.has(l));return d;}
@@ -73,6 +113,11 @@ async function bridge(page, options={}) {
   const operations=structuredClone(fixture.operations || []),warehouses=[];
   const operationReport=()=>({project_id:project.id,name:project.name,as_of:"2026-11-05",estimate_id:estimate.id,summaries:[{currency:"ARS",budget_cost:"200",budget_sale:"200",committed:"0",accrued:"0",paid:"0",collected:"0",payable:"0",receivable:"0",overdue_payable:"0",overdue_receivable:"0",cash:"0",cost_to_finish:"200",expected_result:"0",physical_percent:"0",certified:"0"}],cash_flow:[],production:[],costs:[],quotes:[],needs:[],alerts:[],scheduled_finish:null,planned_percent:null});
   const records = fixture.context?[{id:'center-one',kind:'cost_center',name:'Centro obra de prueba',project_id:project.id,attributes:{},revision:1},{id:'center-two',kind:'cost_center',name:'Centro obra modelo',project_id:sourceProject.id,attributes:{},revision:1}]:[]; const nested = []; const calls = []; let plan = null;
+  if (fixture.legacyProfileName) records.push({
+    id: 'source-profile', kind: 'project_profile', name: fixture.legacyProfileName,
+    project_id: sourceProject.id, company_id: 'org-own', revision: 1,
+    attributes: { address: 'Av. Central 123', locality: 'Rosario', province: 'Santa Fe' },
+  });
   window.__calls = calls;
   const schedule = current => ({ tasks: current.tasks.map((task, index) => ({ id: task.id, start: fixture.ganttDates?"2026-11-09":"2026-11-05", finish: fixture.ganttDates?"2026-11-16":"2026-11-09", start_day: index, finish_day: index + task.duration_days, float_days: 0, critical: true })), duration_days: current.tasks.reduce((n, task) => n + task.duration_days, 0), finish: "2026-11-09", curve: [{ date: "2026-11-05", period_cost: "100", cumulative_cost: "100" }], budget: "100", planned_progress: "50", actual_progress: current.tasks[0]?.actual_progress || "0", warnings: [] });
   window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
@@ -83,7 +128,7 @@ async function bridge(page, options={}) {
    if(command==='save_person'){let p=args.id?persons.find(p=>p.id===args.id):null;if((p?.revision||0)!==args.revision)throw new Error('El contacto cambió. Recargá');const tax=normalizePerson(args.person.cuit);if(tax&&persons.some(q=>q.id!==args.id&&normalizePerson(q.cuit)===tax))throw new Error('Ya existe una persona con ese CUIT');if(p){const role=p.role===args.role?p.role:'both';Object.assign(p,args.person,{role,revision:p.revision+1});if(role!=='client')p.supplier_record_id||=p.id;}else{p={id:crypto.randomUUID(),...args.person,role:args.role,revision:1,supplier_record_id:null};if(args.role!=='client')p.supplier_record_id=p.id;persons.push(p);}return structuredClone(p);}
    if(command==='add_person_role'){const p=persons.find(p=>p.id===args.id);if(p.revision!==args.revision)throw new Error('Recargá');p.role=p.role===args.role?p.role:'both';p.revision++;if(p.role!=='client')p.supplier_record_id||=p.id;return structuredClone(p);}
    if(command==='find_similar_persons'){const q=normalizePerson(args.person.name),tax=normalizePerson(args.person.cuit);return structuredClone(persons.filter(p=>p.id!==args.excludeId).map(person=>({person,score:tax&&tax===normalizePerson(person.cuit)?100:q.length>=3&&(normalizePerson(person.name).includes(q)||q.includes(normalizePerson(person.name)))?88:0,reason:tax?'Mismo CUIT':'Nombre parecido'})).filter(m=>m.score>0));}
-   if(command==='update_project'){const p=projectList.find(p=>p.id===args.projectId);Object.assign(p,{name:args.projectName,client_id:args.clientId,supplier_ids:args.supplierIds||p.supplier_ids||[]});return p;}
+   if(command==='update_project'){const p=projectList.find(p=>p.id===args.projectId);Object.assign(p,{name:args.projectName,client_id:args.clientId,supplier_ids:args.supplierIds||p.supplier_ids||[]});const profile=records.find(r=>r.kind==='project_profile'&&r.project_id===p.id);if(profile&&profile.name!==p.name){profile.name=p.name;profile.revision++;}return p;}
    if(command==='list_organizations')return structuredClone(organizations);
    if(command==='get_organization')return structuredClone(organizations.find(o=>o.id===args.organizationId));
    if(command==='set_default_organization'){const selected=organizations.find(o=>o.id===args.organizationId);if(selected.ownership!=='own')throw new Error('Solo propia');for(const o of organizations)o.is_default=o.id===args.organizationId;return null;}
@@ -200,7 +245,16 @@ async function bridge(page, options={}) {
    if(command==='operations_portfolio')return [operationReport()];
    if(command==='post_operation'||command==='material_payment_with_proof'){if(fixture.homeCashPostFails)throw Error('No se pudo registrar el movimiento');const o={...args.operation,calculated:{}};operations.push(o);return o;}
    if (command === "list_analyses") return fixture.acuPicker ? [{id:"library-acu",code:"ACU-0001",description:"Estructura de prueba",unit:"m³",unit_cost:"350"},{id:"empty-acu",code:"ACU-0002",description:"Vacío",unit:"m²",unit_cost:"0"}] : [];
-   if (command === "list_project_estimates") return args.projectId==='source-project'?[{id:'source-estimate',title:'Modelo de cómputo',currency:'ARS',issued:true}]:fixture.context?[estimate,{...estimate,id:'estimate-2',title:'Alternativa emitida',issued:true}]:[estimate];
+   if (command === "set_entity_archived" && args.kind === "estimate") {
+     archivedEstimateIds.add(args.id);
+     return null;
+   }
+   if (command === "list_project_estimates") {
+     if (fixture.noEstimates) return [];
+     if (args.projectId === sourceProject.id) return [{ id: 'source-estimate', title: 'Modelo de cómputo', currency: 'ARS', issued: true }];
+     const estimates = fixture.context ? [estimate, { ...estimate, id: 'estimate-2', title: 'Alternativa emitida', issued: true }] : [estimate];
+     return estimates.filter(budget => !archivedEstimateIds.has(budget.id));
+   }
    if(command==='get_estimate_resource_prices')return resourcePrices;
    if(command==='list_budget_templates')return templates;
    if(command==='get_pattern_document')return args.source.template_id?templates.find(t=>t.id===args.source.template_id).document:sourceDocument;
@@ -280,8 +334,8 @@ async function bridge(page, options={}) {
     return id;
    }
    if (command === "list_budget_sections" || command === "list_line_sections" || command === "list_backups" || command === "list_budget_templates" || command === "list_plan_revisions" || command === "list_plan_baselines" || command === "list_fx_quotes" || command === "scoped_price_history") return [];
-   if (command === "list_management_records") return args.kind==='supplier'?persons.filter(p=>p.role!=='client').map(p=>({id:p.supplier_record_id,kind:'supplier',name:p.name,attributes:{person_id:p.id,person_primary:'true'}})):records.filter(record => record.kind === args.kind);
-   if (command === "save_management_record") { const record = { ...args.record, revision: args.record.revision + 1 }; const old = records.findIndex(item => item.id === record.id); if (old >= 0) records[old] = record; else records.push(record); return record; }
+   if (command === "list_management_records") return args.kind==='supplier'?persons.filter(p=>p.role!=='client').map(p=>({id:p.supplier_record_id,kind:'supplier',name:p.name,attributes:{person_id:p.id,person_primary:'true'}})):records.filter(record => record.kind === args.kind && (!args.projectId || record.project_id === args.projectId));
+   if (command === "save_management_record") { const record = { ...args.record, revision: args.record.revision + 1 }; const old = records.findIndex(item => item.id === record.id); if (old >= 0) records[old] = record; else records.push(record); if(record.kind==='project_profile'){const project=projectList.find(p=>p.id===record.project_id);if(project)project.name=record.name;} return record; }
    if (command === "list_change_events") return [{ sequence: 1, entity_type: "management_records", entity_id: records[0]?.id, operation: "insert", occurred_at: "2026-11-05 10:00" }];
    if (command === "get_project_plan") return plan;
    if (command === "calculate_schedule") return schedule(args.plan);
@@ -321,7 +375,6 @@ test("organizations unify company identity and related establishment directories
 test("AI item review preserves finished recipes after a timeout and accepts blank quantities", async ({page}) => {
   await bridge(page,{aiForms:true,aiRecipeRetry:true});
   await page.getByRole("button",{name:"Abrir ›",exact:true}).click();
-  await page.locator("[data-action=manage-dashboard-budget]").first().click();
   await page.getByRole("button",{name:"Proponer partidas con IA",exact:true}).click();
   const dialog = page.locator(".ai-action-dialog");
   await dialog.getByLabel("Descripción o instrucciones").fill("Revestir 12 sectores con madera");
@@ -352,7 +405,7 @@ test("AI item review preserves finished recipes after a timeout and accepts blan
 });
 
 test("planner saves a task, progress and resource assignment and renders Gantt", async ({ page }) => {
- await bridge(page); await page.getByRole("button", { name: "Abrir ›", exact: true }).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click(); await page.getByRole("button", { name: "Planificación", exact: true }).click();
+ await bridge(page); await page.getByRole("button", { name: "Abrir ›", exact: true }).first().click(); await page.getByRole("button", { name: "Planificación", exact: true }).click();
  await page.getByRole("button", { name: "Nueva tarea / hito", exact: true }).click();
  await page.getByLabel("Nombre", { exact: true }).fill("Excavación");
  await page.getByLabel("Duración en días laborables (0 = hito)").fill("3");
@@ -390,7 +443,7 @@ test("nested ACU preserves fields when components are added and calculates a sce
 });
 
 test("budget tools submit an atomic bulk edit and generate a PDF", async ({ page }) => {
- await bridge(page); await page.getByRole("button", { name: "Abrir ›", exact: true }).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page); await page.getByRole("button", { name: "Abrir ›", exact: true }).first().click();
  await page.getByRole("button", { name: "Herramientas / exportar", exact: true }).click();
  await expect(page.getByRole("navigation",{name:"Navegación principal"}).getByRole("button",{name:"Presupuesto",exact:true})).toHaveAttribute("aria-current","page");
  await page.getByText("Edición avanzada, intercambio y plantillas",{exact:true}).click();
@@ -404,6 +457,66 @@ test("budget tools submit an atomic bulk edit and generate a PDF", async ({ page
  await expect(page.getByText("/data/CPOBRAS/exports/presupuesto.pdf", { exact: true })).toBeVisible();
 });
 
+test("quick budget exports include all items and the PDF preview can omit amounts", async ({ page }) => {
+  await bridge(page, { twoLines: true, sectionDrag: true, issued: true });
+  await page.getByRole("button", { name: "Abrir ›", exact: true }).click();
+  const toolbar = page.locator(".grid-pane .pane-toolbar");
+  await toolbar.getByRole("textbox", { name: "Buscar partida", exact: true }).fill("Hormigón");
+  await expect(page.locator(".budget-grid .line-row").filter({ hasText: "Revoque" })).toBeHidden();
+
+  const pdfButton = toolbar.getByRole("button", { name: "Imprimir partidas en PDF", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Imprimir partidas en PDF", exact: true });
+  const includePrices = dialog.getByRole("checkbox", { name: "Incluir precios e importes", exact: true });
+  const priceHeading = dialog.getByRole("columnheader", { name: /^(precio|p\.) unitario$/i });
+  const line = dialog.getByRole("row", { name: /Hormigón/ });
+  const savedFiles = () => page.evaluate(() => window.__calls.filter(call => call.command === "save_export_file").map(call => call.args));
+  const savePdf = dialog.getByRole("button", { name: "Guardar PDF", exact: true });
+
+  await pdfButton.click();
+  await expect(includePrices).toBeChecked();
+  await expect(priceHeading).toBeVisible();
+  await expect(line).toContainText("100,00");
+  await expect(dialog.getByRole("rowheader", { name: "Total de partidas" })).toBeVisible();
+  await expect(dialog.getByRole("row", { name: /Revoque/ })).toBeVisible();
+  await expect(dialog.getByRole("row", { name: /Zapatas/ })).toBeVisible();
+  await includePrices.uncheck();
+  await expect(priceHeading).toHaveCount(0);
+  await expect(dialog.getByRole("rowheader", { name: "Total de partidas" })).toHaveCount(0);
+  await expect(line.getByRole("cell", { name: "2", exact: true })).toBeVisible();
+  await expect(line).not.toContainText("100,00");
+  await savePdf.click();
+  await expect.poll(async () => (await savedFiles()).length).toBe(1);
+  const [unpriced] = await savedFiles();
+  expect(unpriced.name).toMatch(/\.pdf$/);
+  expect(unpriced.openAfter).toBe(true);
+  const pdf = Buffer.from(unpriced.bytes).toString("latin1");
+  expect(pdf.startsWith("%PDF-")).toBe(true);
+  expect(pdf).toContain("Revoque");
+  expect(pdf).not.toMatch(/(?:100|200),00/);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await pdfButton.click();
+  await includePrices.check();
+  await savePdf.click();
+  await expect.poll(async () => (await savedFiles()).length).toBe(2);
+  const [, priced] = await savedFiles();
+  expect(Buffer.from(priced.bytes).toString("latin1")).toContain("100,00");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await toolbar.getByRole("button", { name: "Exportar partidas a Excel", exact: true }).click();
+  await expect.poll(async () => (await savedFiles()).length).toBe(3);
+  const [, , workbook] = await savedFiles();
+  expect(workbook.name).toMatch(/\.xlsx$/);
+  expect(workbook.openAfter).toBe(false);
+  const { parseExcel } = await import("../../src/services/exchange.js");
+  const rows = await parseExcel(Uint8Array.from(workbook.bytes));
+  expect(rows.find(row => row.includes("Revoque"))).toEqual(expect.arrayContaining(["m³", "2", "100", "200"]));
+  expect(rows.some(row => row.includes("Hormigón"))).toBe(true);
+  expect(rows.some(row => row.includes("Zapatas"))).toBe(true);
+});
+
 test("navigation marks the active section and every section explains its purpose",async({page})=>{
  await bridge(page);
  for(const [label,help]of [["Datos generales","Datos generales"],["Organizaciones","Organizaciones"],["Clientes","Clientes"],["Insumos","Catálogo de insumos"],["ACU","Biblioteca de ACU"]]){
@@ -412,7 +525,7 @@ test("navigation marks the active section and every section explains its purpose
 });
 
 test("line handles reorder and move into a section",async({page})=>{
- await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  const first=page.locator('.line-row').filter({hasText:'Hormigón'}),second=page.locator('.line-row').filter({hasText:'Revoque'});
  await second.locator('.line-drag-handle').dragTo(first,{targetPosition:{x:140,y:2}});
  await expect(page.locator('.line-row .col-desc').first()).toHaveText('Revoque');
@@ -425,7 +538,7 @@ test("line handles reorder and move into a section",async({page})=>{
 });
 
 test("double click edits a different line and right click opens software actions",async({page})=>{
- await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  const row=page.locator('.line-row').filter({hasText:'Revoque'});await row.dblclick({position:{x:150,y:12}});
  await expect(page.getByRole('heading',{name:'Editar partida',exact:true})).toBeVisible();
  await page.getByLabel('Descripción',{exact:true}).fill('Revoque fino');await page.getByRole('button',{name:'Guardar',exact:true}).click();
@@ -436,7 +549,7 @@ test("double click edits a different line and right click opens software actions
 });
 
 test("assigning a catalog resource directly recalculates the selected line",async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  await page.getByRole('tab',{name:'Insumos',exact:true}).click();await expect(page.getByRole('tab',{name:'Insumos',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('button',{name:'＋ Agregar insumo',exact:true})).toHaveCount(0);await page.getByRole('tab',{name:'ACU',exact:true}).click();
  await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(page.getByRole('heading',{name:'Agregar insumo a la partida',exact:true})).toBeVisible();
  await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('2.5');await page.getByRole('button',{name:'Guardar',exact:true}).click();
@@ -446,14 +559,14 @@ test("assigning a catalog resource directly recalculates the selected line",asyn
 });
 
 test("issued budgets disable editing, assignment and drag handles",async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  await expect(page.locator('.line-drag-handle')).toBeDisabled();
  await page.locator('.line-row').click({button:'right'});await expect(page.getByRole('menuitem',{name:'Asignar / editar insumos',exact:true})).toBeDisabled();
  await page.keyboard.press('Escape');await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
 test("backdrop clicks preserve popup drafts and explicit closing confirms discarded edits",async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  await page.getByRole('button',{name:'＋ Partida',exact:true}).click();
  await page.getByLabel('Descripción',{exact:true}).fill('Trabajo todavía sin guardar');
  await page.locator('.modal-overlay').click({position:{x:5,y:5}});
@@ -466,7 +579,7 @@ test("backdrop clicks preserve popup drafts and explicit closing confirms discar
 });
 
 test('fuzzy resource search creates a resource in a child popup and preserves composition',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();
  await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveAttribute('aria-expanded','false');
  await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('3');await page.getByRole('button',{name:'Guardar',exact:true}).click();
  await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();
@@ -480,11 +593,11 @@ test('fuzzy resource search creates a resource in a child popup and preserves co
 });
 
 test('materials view replaces generic document forms with guided requests and stock declaration',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByRole('button',{name:'Materiales y Acopio',exact:true})).toBeVisible();await expect(page.getByLabel('Tipo de documento',{exact:true})).toHaveCount(0);await expect(page.getByText('Necesidades de materiales según ACU',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Declarar acopio existente',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveAttribute('readonly','');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByRole('button',{name:'Materiales y Acopio',exact:true})).toBeVisible();await expect(page.getByLabel('Tipo de documento',{exact:true})).toHaveCount(0);await expect(page.getByText('Necesidades de materiales según ACU',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Declarar acopio existente',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveAttribute('readonly','');
 });
 
 test('production, certification, finances and dashboard screens expose their workflows',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await page.getByLabel('Descripción del parte',{exact:true}).fill('Se completó el replanteo');await page.getByRole('button',{name:'Guardar borrador',exact:true}).click();
  await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Modificar avances',exact:true}).click();await page.getByLabel('Avance acumulado Hormigón',{exact:true}).fill('50');page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Emitir certificado aprobado',exact:true}).click();await expect(page.getByRole('button',{name:'Ver PDF',exact:true}).first()).toBeVisible();
  await page.getByRole('button',{name:'Finanzas',exact:true}).click();await page.getByLabel('Número / referencia',{exact:true}).fill('FAC-001');await page.getByLabel('Importe',{exact:true}).fill('500');await page.getByRole('combobox',{name:'Contraparte',exact:true}).selectOption('supplier-1');await page.getByRole('button',{name:'Registrar factura por pagar',exact:true}).click();await page.keyboard.press('Escape');
@@ -493,57 +606,57 @@ test('production, certification, finances and dashboard screens expose their wor
 });
 
 test('operational drafts survive rejected navigation and are cleared only after explicit discard',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Finanzas',exact:true}).click();await page.getByLabel('Número / referencia',{exact:true}).fill('BORRADOR');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Finanzas',exact:true}).click();await page.getByLabel('Número / referencia',{exact:true}).fill('BORRADOR');
  page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'← Inicio',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveValue('BORRADOR');
- page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'← Inicio',exact:true}).click();await page.getByRole('button',{name:'Insumos',exact:true}).click();await expect(page.getByRole('heading',{name:'Biblioteca de insumos',exact:true})).toBeVisible();await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'← Inicio',exact:true}).click();await page.getByRole('button',{name:'Insumos',exact:true}).click();await expect(page.getByRole('heading',{name:'Biblioteca de insumos',exact:true})).toBeVisible();await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveValue('');await expect(page.getByRole('heading',{name:'Factura por pagar',exact:true})).toBeVisible();
 });
 
 test('double clicking one component opens only that item and preserves the rest on save',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await page.getByRole('button',{name:'Guardar',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await page.getByRole('button',{name:'Guardar',exact:true}).click();
  await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();const search=page.getByRole('combobox',{name:'Buscar insumo 1'});await search.fill('Otro');await page.getByRole('option',{name:'＋ Agregar «Otro»'}).click();const child=page.getByRole('dialog',{name:'Crear insumo sin salir'});await child.getByLabel('Precio inicial ARS').fill('200');await child.getByRole('button',{name:'Guardar y seleccionar'}).click();await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('2');await page.getByRole('button',{name:'Guardar',exact:true}).click();
  await page.locator('.line-resource-row').filter({hasText:'Acero'}).dblclick();await expect(page.getByRole('heading',{name:'Editar insumo de la partida'})).toBeVisible();await page.screenshot({path:test.info().outputPath('cpobras-single-component.png')});await expect(page.locator('.component-row')).toHaveCount(1);await expect(page.getByRole('listbox')).toHaveCount(0);await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('3');await page.getByRole('button',{name:'Guardar',exact:true}).click();
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_line_resources').at(-1).args);expect(saved.components.map(c=>c.quantity)).toEqual(['3','2']);await expect(page.locator('.line-resource-row')).toHaveCount(2);await expect(page.locator('.line-row .partial')).toHaveText('1.400,00');
 });
 
 test('units support searching and creating within quick resource creation without losing either parent',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('4');const search=page.getByRole('combobox',{name:'Buscar insumo 1'});await search.fill('Pintura');await page.getByRole('option',{name:'＋ Agregar «Pintura»'}).click();const resource=page.getByRole('dialog',{name:'Crear insumo sin salir'});await resource.getByLabel('Precio inicial ARS').fill('350');const unit=resource.getByRole('combobox',{name:'Unidad',exact:true});await expect(unit).toHaveAttribute('aria-expanded','false');await unit.fill('kilo');await page.getByRole('option',{name:'kg · Kilogramo'}).click();await expect(unit).toHaveValue('kg');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('4');const search=page.getByRole('combobox',{name:'Buscar insumo 1'});await search.fill('Pintura');await page.getByRole('option',{name:'＋ Agregar «Pintura»'}).click();const resource=page.getByRole('dialog',{name:'Crear insumo sin salir'});await resource.getByLabel('Precio inicial ARS').fill('350');const unit=resource.getByRole('combobox',{name:'Unidad',exact:true});await expect(unit).toHaveAttribute('aria-expanded','false');await unit.fill('kilo');await page.getByRole('option',{name:'kg · Kilogramo'}).click();await expect(unit).toHaveValue('kg');
  await unit.fill('balde');await page.getByRole('option',{name:'＋ Agregar unidad «balde»'}).click();const dialog=page.getByRole('dialog',{name:'Agregar unidad',exact:true});await dialog.getByLabel('Nombre de la unidad').fill('Balde de 20 litros');await page.screenshot({path:test.info().outputPath('cpobras-unit-create.png')});await page.locator('.unit-create-overlay').click({position:{x:2,y:2}});await expect(dialog).toBeVisible();page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await dialog.getByRole('button',{name:'Guardar y seleccionar unidad'}).click();await expect(dialog).toHaveCount(0);await expect(unit).toHaveValue('balde');await expect(resource.getByLabel('Precio inicial ARS')).toHaveValue('350');await resource.getByRole('button',{name:'Guardar y seleccionar',exact:true}).click();await expect(page.getByLabel('Consumo por unidad de partida',{exact:true})).toHaveValue('4');await page.getByRole('button',{name:'Guardar',exact:true}).click();
  const calls=await page.evaluate(()=>window.__calls);expect(calls.find(c=>c.command==='create_resource').args.unit).toBe('balde');expect(calls.find(c=>c.command==='save_management_record').args.record.attributes.symbol).toBe('balde');
 });
 
 test('resource and unit dropdowns close on selection or an outside click without closing popups',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();const search=page.getByRole('combobox',{name:'Buscar insumo 1'});await search.fill('acero');await expect(search).toHaveAttribute('aria-expanded','true');await page.getByRole('heading',{name:'Agregar insumo a la partida'}).click();await expect(search).toHaveAttribute('aria-expanded','false');await expect(page.getByRole('dialog')).toBeVisible();await expect(search).toHaveValue('acero');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();const search=page.getByRole('combobox',{name:'Buscar insumo 1'});await search.fill('acero');await expect(search).toHaveAttribute('aria-expanded','true');await page.getByRole('heading',{name:'Agregar insumo a la partida'}).click();await expect(search).toHaveAttribute('aria-expanded','false');await expect(page.getByRole('dialog')).toBeVisible();await expect(search).toHaveValue('acero');
  await search.click();await expect(search).toHaveAttribute('aria-expanded','true');await search.click();await expect(search).toHaveAttribute('aria-expanded','false');await search.click();await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(search).toHaveAttribute('aria-expanded','false');await expect(search).toHaveValue('MAT-1 · Acero (kg)');
  await search.fill('Pintura');await page.getByRole('option',{name:'＋ Agregar «Pintura»'}).click();const child=page.getByRole('dialog',{name:'Crear insumo sin salir'}),unit=child.getByRole('combobox',{name:'Unidad',exact:true});await unit.fill('kilo');await expect(unit).toHaveAttribute('aria-expanded','true');await child.getByRole('heading',{name:'Nuevo insumo'}).click();await expect(unit).toHaveAttribute('aria-expanded','false');await expect(unit).toHaveValue('kilo');await expect(child).toBeVisible();await unit.click();await page.getByRole('option',{name:'kg · Kilogramo'}).click();await expect(unit).toHaveAttribute('aria-expanded','false');await expect(unit).toHaveValue('kg');
  await unit.click();await page.locator('.quick-resource-overlay').click({position:{x:2,y:2}});await expect(unit).toHaveAttribute('aria-expanded','false');await expect(child).toBeVisible();
 });
 
 test('deleting a line with assigned resources removes its composition from the view and keeps the catalog',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await page.getByRole('button',{name:'Guardar',exact:true}).click();await expect(page.locator('.line-resource-row')).toHaveCount(1);page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Eliminar partida',exact:true}).click();await expect(page.locator('.line-row')).toHaveCount(0);await expect(page.locator('.line-resource-row')).toHaveCount(0);await page.getByRole('button',{name:'← Inicio',exact:true}).click();await page.getByRole('button',{name:'Insumos',exact:true}).click();await expect(page.getByRole('cell',{name:'Acero',exact:true})).toBeVisible();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await page.getByRole('button',{name:'Guardar',exact:true}).click();await expect(page.locator('.line-resource-row')).toHaveCount(1);page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Eliminar partida',exact:true}).click();await expect(page.locator('.line-row')).toHaveCount(0);await expect(page.locator('.line-resource-row')).toHaveCount(0);await page.getByRole('button',{name:'← Inicio',exact:true}).click();await page.getByRole('button',{name:'Insumos',exact:true}).click();await expect(page.getByRole('cell',{name:'Acero',exact:true})).toBeVisible();
 });
 
 test('patterns select rubros or individual lines in a tree and append quantities without duplicating selection',async({page})=>{
- await bridge(page,{patterns:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Patrones de cómputo',exact:true});await expect(dialog.getByRole('combobox',{name:'Obra de origen',exact:true})).toHaveValue('source-project');await page.getByRole('checkbox',{name:'Rubro Estructura modelo',exact:true}).check();await expect(page.getByRole('checkbox',{name:'Partida Columna modelo'})).toBeChecked();await expect(page.getByRole('checkbox',{name:'Partida Muro modelo'})).toBeChecked();await expect(page.getByRole('checkbox',{name:'Partida Pintura modelo'})).not.toBeChecked();
+ await bridge(page,{patterns:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Patrones de cómputo',exact:true});await expect(dialog.getByRole('combobox',{name:'Obra de origen',exact:true})).toHaveValue('source-project');await page.getByRole('checkbox',{name:'Rubro Estructura modelo',exact:true}).check();await expect(page.getByRole('checkbox',{name:'Partida Columna modelo'})).toBeChecked();await expect(page.getByRole('checkbox',{name:'Partida Muro modelo'})).toBeChecked();await expect(page.getByRole('checkbox',{name:'Partida Pintura modelo'})).not.toBeChecked();
  await page.getByRole('checkbox',{name:'Partida Muro modelo'}).uncheck();await expect(page.getByRole('checkbox',{name:'Rubro Estructura modelo',exact:true})).toBeChecked({indeterminate:true});await page.getByLabel('Nombre del patrón',{exact:true}).fill('Columna típica');await page.getByRole('button',{name:'Guardar selección como patrón',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Patrón guardado'})).toBeVisible();await expect(page.locator('.line-row')).toHaveCount(1);
  await page.getByRole('checkbox',{name:'Rubro Estructura modelo',exact:true}).check();await page.screenshot({path:test.info().outputPath('cpobras-pattern-preview.png')});await page.locator('.patterns-overlay').click({position:{x:2,y:2}});await expect(dialog).toBeVisible();page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await page.getByRole('button',{name:'Incorporar selección',exact:true}).click();await expect(dialog).toHaveCount(0);await expect(page.locator('.line-row')).toHaveCount(3);await expect(page.locator('.line-row').filter({hasText:'Columna modelo'}).locator('.partial')).toHaveText('0,00');await expect(page.locator('.line-row').filter({hasText:'Muro modelo'})).toContainText('6');const call=await page.evaluate(()=>window.__calls.find(c=>c.command==='apply_budget_pattern').args);expect(call.includePrices).toBe(false);expect(call.source.estimate_id).toBe('source-estimate');
 });
 
 test('saved computation patterns can be selected and incorporated with prices',async({page})=>{
- await bridge(page,{patterns:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByLabel('Nombre del patrón',{exact:true}).fill('Muro típico');await page.getByRole('combobox',{name:'Precios al incorporar',exact:true}).selectOption('true');await page.getByRole('button',{name:'Guardar selección como patrón',exact:true}).click();await page.getByRole('combobox',{name:'Origen del patrón',exact:true}).selectOption('template');await expect(page.getByRole('combobox',{name:'Patrón guardado',exact:true})).toContainText('Muro típico');await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByRole('button',{name:'Incorporar selección',exact:true}).click();await expect(page.locator('.line-row').filter({hasText:'Muro modelo'}).locator('.partial')).toHaveText('120,00');const call=await page.evaluate(()=>window.__calls.find(c=>c.command==='apply_budget_pattern').args);expect(call.includePrices).toBe(true);expect(call.source.template_id).toBe('template-1');
+ await bridge(page,{patterns:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByLabel('Nombre del patrón',{exact:true}).fill('Muro típico');await page.getByRole('combobox',{name:'Precios al incorporar',exact:true}).selectOption('true');await page.getByRole('button',{name:'Guardar selección como patrón',exact:true}).click();await page.getByRole('combobox',{name:'Origen del patrón',exact:true}).selectOption('template');await expect(page.getByRole('combobox',{name:'Patrón guardado',exact:true})).toContainText('Muro típico');await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByRole('button',{name:'Incorporar selección',exact:true}).click();await expect(page.locator('.line-row').filter({hasText:'Muro modelo'}).locator('.partial')).toHaveText('120,00');const call=await page.evaluate(()=>window.__calls.find(c=>c.command==='apply_budget_pattern').args);expect(call.includePrices).toBe(true);expect(call.source.template_id).toBe('template-1');
 });
 
 test('one resource price is reused and updating it recalculates all lines in the budget',async({page})=>{
- await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await expect(page.locator('[data-resource-unit]')).toHaveText('Unidad: kg');await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('2');await page.getByRole('button',{name:'Guardar',exact:true}).click();await page.locator('.line-row').filter({hasText:'Revoque'}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await expect(page.locator('[data-resource-unit]')).toHaveText('Unidad: kg');await expect(page.getByLabel('Precio unitario ARS',{exact:true})).toHaveValue('100');await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('3');await page.getByRole('button',{name:'Guardar',exact:true}).click();await page.locator('.line-row').filter({hasText:'Hormigón'}).click();await expect(page.getByRole('columnheader',{name:'UNIDAD',exact:true})).toBeVisible();await expect(page.locator('.line-resource-row .component-unit')).toHaveText('kg');await page.locator('.line-resource-row').dblclick();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await page.getByLabel('Precio unitario ARS',{exact:true}).fill('120');await page.getByRole('button',{name:'Guardar',exact:true}).click();await expect(page.locator('.line-row').filter({hasText:'Hormigón'}).locator('.partial')).toHaveText('480,00');await expect(page.locator('.line-row').filter({hasText:'Revoque'}).locator('.partial')).toHaveText('720,00');await page.locator('.line-row').filter({hasText:'Revoque'}).click();await page.locator('.line-resource-row').dblclick();await expect(page.getByLabel('Precio unitario ARS',{exact:true})).toHaveValue('120');await expect(page.getByLabel('Consumo por unidad de partida',{exact:true})).toHaveValue('3');
+ await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'ACU',exact:true}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await expect(page.locator('[data-resource-unit]')).toHaveText('Unidad: kg');await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('2');await page.getByRole('button',{name:'Guardar',exact:true}).click();await page.locator('.line-row').filter({hasText:'Revoque'}).click();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();await page.getByRole('combobox',{name:'Buscar insumo 1'}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)'}).click();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await expect(page.locator('[data-resource-unit]')).toHaveText('Unidad: kg');await expect(page.getByLabel('Precio unitario ARS',{exact:true})).toHaveValue('100');await page.getByLabel('Consumo por unidad de partida',{exact:true}).fill('3');await page.getByRole('button',{name:'Guardar',exact:true}).click();await page.locator('.line-row').filter({hasText:'Hormigón'}).click();await expect(page.getByRole('columnheader',{name:'UNIDAD',exact:true})).toBeVisible();await expect(page.locator('.line-resource-row .component-unit')).toHaveText('kg');await page.locator('.line-resource-row').dblclick();await expect(page.getByRole('combobox',{name:'Buscar insumo 1'})).toHaveValue('MAT-1 · Acero (kg)');await page.getByLabel('Precio unitario ARS',{exact:true}).fill('120');await page.getByRole('button',{name:'Guardar',exact:true}).click();await expect(page.locator('.line-row').filter({hasText:'Hormigón'}).locator('.partial')).toHaveText('480,00');await expect(page.locator('.line-row').filter({hasText:'Revoque'}).locator('.partial')).toHaveText('720,00');await page.locator('.line-row').filter({hasText:'Revoque'}).click();await page.locator('.line-resource-row').dblclick();await expect(page.getByLabel('Precio unitario ARS',{exact:true})).toHaveValue('120');await expect(page.getByLabel('Consumo por unidad de partida',{exact:true})).toHaveValue('3');
 });
 
 test('issued budgets can supply saved patterns while incorporating into them remains disabled',async({page})=>{
- await bridge(page,{patterns:true,issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();await expect(page.getByRole('button',{name:'Incorporar selección',exact:true})).toBeDisabled();await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByLabel('Nombre del patrón',{exact:true}).fill('Patrón desde emitido');await page.getByRole('button',{name:'Guardar selección como patrón',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Patrón guardado'})).toBeVisible();
+ await bridge(page,{patterns:true,issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Patrones de cómputo',exact:true}).click();await expect(page.getByRole('button',{name:'Incorporar selección',exact:true})).toBeDisabled();await page.getByRole('checkbox',{name:'Partida Muro modelo'}).check();await page.getByLabel('Nombre del patrón',{exact:true}).fill('Patrón desde emitido');await page.getByRole('button',{name:'Guardar selección como patrón',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Patrón guardado'})).toBeVisible();
 });
 
 test('price determination details, modal protection, percentages, saving and export', async({page})=>{
  await page.setViewportSize({width:1600,height:1000});
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();
  await expect(page.getByRole('heading',{name:'Determinación de precio',exact:true})).toBeVisible();
  await page.locator('.price-right').getByRole('button',{name:'Con detalle',exact:true}).click();
  await page.getByRole('button',{name:'＋ Grupo',exact:true}).click();await page.getByLabel('Descripción del detalle').fill('Administración');await page.locator('.price-modal button[type=submit]').click();
@@ -561,11 +674,11 @@ test('price determination details, modal protection, percentages, saving and exp
 });
 
 test('price determination issued controls are disabled',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();await expect(page.getByRole('button',{name:'Guardar determinación',exact:true})).toBeDisabled();await expect(page.getByLabel('Tipo de cálculo')).toBeDisabled();await expect(page.getByLabel('Nombre de línea 1')).toBeDisabled();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();await expect(page.getByRole('button',{name:'Guardar determinación',exact:true})).toBeDisabled();await expect(page.getByLabel('Tipo de cálculo')).toBeDisabled();await expect(page.getByLabel('Nombre de línea 1')).toBeDisabled();
 });
 
 test('price determination modes, ordering, templates and autosaved navigation are explicit',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).first().click();
  await page.getByLabel('Referencia % del costo directo').fill('10');await expect(page.locator('.summary-final')).toContainText('220,00');
  await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByLabel('Monto manual del concepto').fill('50');await expect(page.locator('.summary-final')).toContainText('250,00');
  await page.getByLabel('Porcentaje Beneficio').fill('10');await expect(page.locator('.summary-final')).toContainText('270,00');
@@ -578,84 +691,309 @@ test('price determination modes, ordering, templates and autosaved navigation ar
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByRole('heading',{name:'Determinación de precio',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await expect(page.locator('.summary-final')).toContainText('220,00');await page.getByRole('button',{name:'← Presupuesto',exact:true}).click();await expect(page.locator('.total-head')).toContainText('220,00');
 });
 
-test('project dashboard precedes budgets and has no budget selector or directory clutter',async({page})=>{
- await bridge(page,{context:true});
- await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Abrir ›',exact:true}).click();
- const nav=page.getByRole('navigation',{name:'Navegación principal'});
- await expect(nav.getByRole('button',{name:'Proyecto',exact:true})).toBeVisible();
- await expect(nav.getByRole('button',{name:'Planificación',exact:true})).toHaveCount(0);
- await expect(page.locator('[name=estimate-picker]')).toHaveCount(0);
- await expect(page.getByRole('button',{name:'Directorios y fichas',exact:true})).toHaveCount(0);
- await expect(page.getByRole('button',{name:'+ Nuevo presupuesto',exact:true})).toBeVisible();
- await page.locator('[data-action=manage-dashboard-budget][data-id="estimate-1"]').click();
- await expect(nav.getByRole('button',{name:'Planificación',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Planificación',exact:true}).click();
- await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();
- await expect(nav.getByRole('button',{name:'Gestión de obra',exact:true})).toHaveCount(0);
- await page.getByRole('button',{name:'← Inicio',exact:true}).click();
- await page.getByRole('row').filter({hasText:'Obra modelo'}).getByRole('button',{name:'Abrir ›',exact:true}).click();
- await page.locator('[data-action=manage-dashboard-budget]').first().click();
- await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
- expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='operations_report').at(-1).args)).toMatchObject({projectId:'source-project',estimateId:'source-estimate'});
+test('project row actions reveal on hover or keyboard focus and remain visible on touch', async ({ page, browser }) => {
+  await bridge(page, { context: true });
+  const first = page.getByRole('row').filter({ hasText: 'Obra de prueba' });
+  const second = page.getByRole('row').filter({ hasText: 'Obra modelo' });
+  const edit = row => row.getByRole('button', { name: 'Editar', exact: true });
+  const open = row => row.getByRole('button', { name: 'Abrir ›', exact: true });
+  const heading = page.getByRole('heading', { name: 'Obras', exact: true });
+
+  await heading.hover();
+  await expect(edit(first)).toHaveCSS('opacity', '0');
+  await expect(open(first)).toHaveCSS('opacity', '0');
+  const before = await first.boundingBox();
+  await first.getByRole('cell', { name: 'Obra de prueba', exact: true }).hover();
+  await expect(edit(first)).toHaveCSS('opacity', '1');
+  await expect(open(first)).toHaveCSS('opacity', '1');
+  await expect(open(second)).toHaveCSS('opacity', '0');
+  expect(await first.boundingBox()).toEqual(before);
+
+  await second.getByRole('cell', { name: 'Obra modelo', exact: true }).hover();
+  await expect(open(second)).toHaveCSS('opacity', '1');
+  await expect(open(first)).toHaveCSS('opacity', '0');
+  await heading.hover();
+  await expect(open(second)).toHaveCSS('opacity', '0');
+  await edit(first).focus();
+  await expect(edit(first)).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Tab');
+  await expect(open(first)).toBeFocused();
+  await expect(open(first)).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.active-estimate-title')).toHaveText('Presupuesto inicial');
+
+  const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  await nav.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await edit(second).click();
+  await expect(nav.getByRole('button', { name: 'Proyecto', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('region', { name: 'Tablero general de la obra' })).toContainText('Obra modelo');
+  await expect(page.locator('.active-estimate-title')).toHaveCount(0);
+
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 1280, height: 800 } });
+  try {
+    const touch = await context.newPage();
+    await bridge(touch);
+    const row = touch.getByRole('row').filter({ hasText: 'Obra de prueba' });
+    await expect(edit(row)).toHaveCSS('opacity', '1');
+    await expect(open(row)).toHaveCSS('opacity', '1');
+    await open(row).tap();
+    await expect(touch.locator('.active-estimate-title')).toHaveText('Presupuesto inicial');
+  } finally {
+    await context.close();
+  }
+});
+
+test('opening from home remembers the last budget for each project and Proyecto opens the dashboard', async ({ page }) => {
+  await bridge(page, { context: true });
+  const openProject = project => page.getByRole('row').filter({ hasText: project })
+    .getByRole('button', { name: 'Abrir ›', exact: true });
+  const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  const title = page.locator('.active-estimate-title');
+  const projectTab = nav.getByRole('button', { name: 'Proyecto', exact: true });
+
+  await openProject('Obra de prueba').click();
+  await expect(title).toHaveText('Presupuesto inicial');
+  await expect(nav.getByRole('button', { name: 'Presupuesto', exact: true })).toHaveAttribute('aria-current', 'page');
+  await projectTab.click();
+  await expect(projectTab).toHaveAttribute('aria-current', 'page');
+  await expect(nav.getByRole('button', { name: 'Planificación', exact: true })).toHaveCount(0);
+  await expect(page.locator('[name=estimate-picker]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Directorios y fichas', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '+ Nuevo presupuesto', exact: true })).toBeVisible();
+  await page.locator('.dashboard-budget-list [data-action=manage-dashboard-budget][data-id="estimate-2"]').click();
+  await expect(title).toHaveText('Alternativa emitida');
+  await nav.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await openProject('Obra modelo').click();
+  await expect(title).toHaveText('Modelo de cómputo');
+  await nav.getByRole('button', { name: 'Gestión de obra', exact: true }).click();
+  expect(await page.evaluate(() => window.__calls.filter(call => call.command === 'operations_report').at(-1).args))
+    .toMatchObject({ projectId: 'source-project', estimateId: 'source-estimate' });
+
+  await page.reload();
+  await openProject('Obra de prueba').click();
+  await expect(title).toHaveText('Alternativa emitida');
+
+  await projectTab.click();
+  const archivedBudget = page.locator('.dashboard-budget').filter({ hasText: 'Alternativa emitida' });
+  await archivedBudget.getByLabel('Opciones de Alternativa emitida').click();
+  page.once('dialog', dialog => dialog.accept());
+  await archivedBudget.getByRole('button', { name: 'Eliminar presupuesto', exact: true }).click();
+  await expect(archivedBudget).toHaveCount(0);
+  await nav.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await openProject('Obra de prueba').click();
+  await expect(title).toHaveText('Presupuesto inicial');
+});
+
+test('opening a project without estimates goes to Proyecto', async ({ page }) => {
+  await bridge(page, { noEstimates: true });
+  await page.getByRole('button', { name: 'Abrir ›', exact: true }).click();
+  const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  await expect(nav.getByRole('button', { name: 'Proyecto', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText('No hay presupuestos.', { exact: true })).toBeVisible();
+  await expect(page.locator('.active-estimate-title')).toHaveCount(0);
 });
 test('changing budget returns through project and protects pending edits',async({page})=>{
  await bridge(page,{context:true});
  await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Abrir ›',exact:true}).click();
- await page.locator('[data-action=manage-dashboard-budget][data-id="estimate-1"]').click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Finanzas',exact:true}).click();
  await page.getByLabel('Número / referencia',{exact:true}).fill('No perder');
- page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();
+ page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Proyecto',exact:true}).click();
  await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveValue('No perder');
- page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Proyecto',exact:true}).click();
  await page.locator('[data-action=manage-dashboard-budget][data-id="estimate-2"]').click();
  await expect(page.locator('.total-head')).toContainText('500,00');
  await expect(page.locator('.status-pill')).toContainText('Emitido');
  await expect(page.locator('[name=estimate-picker]')).toHaveCount(0);
 });
-test('project profile edits are protected before returning home',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
- await page.getByRole('button',{name:'Editar proyecto',exact:true}).first().click();
- await page.getByLabel('Nombre',{exact:true}).fill('Ficha pendiente');
- page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'← Inicio',exact:true}).click();
- await expect(page.getByLabel('Nombre',{exact:true})).toHaveValue('Ficha pendiente');
+
+test('the header follows the active budget and truncates long titles within the existing bar', async ({ page }) => {
+  await bridge(page, { context: true });
+  const header = page.locator('.app-header');
+  const title = header.locator('.active-estimate-title');
+  const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  const openProject = page.getByRole('row').filter({ hasText: 'Obra de prueba' })
+    .getByRole('button', { name: 'Abrir ›', exact: true });
+  const budgets = page.locator('.dashboard-budget-list');
+  const secondBudget = budgets.locator('[data-action=manage-dashboard-budget][data-id="estimate-2"]');
+
+  await expect(title).toHaveCount(0);
+  await openProject.click();
+  await expect(title).toHaveText('Presupuesto inicial');
+  await expect(header.getByRole('navigation', { name: 'Historial de vistas' })).toBeVisible();
+  await expect(header.locator('.context-title')).toContainText('Inicio / Obras›Obra de prueba›Presupuesto inicial›Presupuesto');
+  for (const view of ['Determinación de precio', 'Planificación', 'Gestión de obra', 'Presupuesto']) {
+    const tab = nav.getByRole('button', { name: view, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current', 'page');
+    await expect(title).toHaveText('Presupuesto inicial');
+  }
+
+  await nav.getByRole('button', { name: 'Proyecto', exact: true }).click();
+  await expect(title).toHaveCount(0);
+  await secondBudget.click();
+  await expect(title).toHaveText('Alternativa emitida');
+
+  const renamed = 'Revisión "Norte" & Sur — ' + 'Terminaciones de la ampliación y puesta en servicio '.repeat(4).trim();
+  await page.evaluate(newTitle => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      return command === 'list_project_estimates'
+        ? result.map(estimate => estimate.id === 'estimate-2' ? { ...estimate, title: newTitle } : estimate)
+        : result;
+    };
+  }, renamed);
+  await nav.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await openProject.click();
+  await expect(title).toHaveText(renamed);
+  await expect(title).toHaveAttribute('title', renamed);
+
+  for (const width of [1120, 760]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(header.getByRole('combobox', { name: 'Estado del presupuesto' })).toBeVisible();
+    await expect(header.locator('.total-head')).toBeVisible();
+    const layout = await title.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const bar = node.closest('.app-header');
+      return {
+        height: bar.offsetHeight,
+        width: bounds.width,
+        clipped: node.scrollWidth > node.clientWidth,
+        breadcrumbEnd: bar.querySelector('.context-title').getBoundingClientRect().right,
+        titleStart: bounds.left,
+        titleEnd: bounds.right,
+        controlsStart: bar.querySelector('.header-right').getBoundingClientRect().left,
+      };
+    });
+    expect(layout.height).toBe(48);
+    expect(layout.width).toBeGreaterThan(0);
+    expect(layout.clipped).toBe(true);
+    expect(layout.titleStart).toBeGreaterThanOrEqual(layout.breadcrumbEnd);
+    expect(layout.titleEnd).toBeLessThanOrEqual(layout.controlsStart);
+  }
+});
+
+test('home and project use the saved profile name when a legacy project name differs', async ({ page }) => {
+  const name = 'Remodelación del departamento norte';
+  await bridge(page, { context: true, legacyProfileName: name });
+  const row = page.getByRole('row').filter({ hasText: name });
+  await expect(row).toBeVisible();
+  await expect(page.getByText('Obra modelo', { exact: true })).toHaveCount(0);
+  await page.getByPlaceholder('⌕ Buscar...').fill('Departamento norte');
+  await expect(row).toBeVisible();
+  await expect(page.getByText('Obra de prueba', { exact: true })).toBeHidden();
+  await row.getByRole('button', { name: 'Editar', exact: true }).click();
+  await expect(page.locator('.card-profile').getByRole('heading', { name, exact: true })).toBeVisible();
+  await expect(page.locator('.card-profile')).toContainText('Av. Central 123, Rosario, Santa Fe');
+  await expect(page.locator('[data-project-context-name]')).toHaveText(name);
+  await page.getByRole('button', { name: 'Editar proyecto', exact: true }).first().click();
+  await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue(name);
+  await expect(page.locator('[data-project-context-name]')).toHaveText(name);
+  await page.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await expect(row).toBeVisible();
+  const writes = await page.evaluate(() => window.__calls.filter(call =>
+    ['update_project', 'save_management_record'].includes(call.command),
+  ));
+  expect(writes).toEqual([]);
+});
+
+test('project profile saves while editing and flushes the latest fields before returning home', async ({ page }) => {
+  await bridge(page);
+  const openProfile = async (projectName) => {
+    await page.getByRole('row').filter({ hasText: projectName }).getByRole('button', { name: 'Editar', exact: true }).click();
+    await page.getByRole('button', { name: 'Editar proyecto', exact: true }).first().click();
+  };
+  const name = page.getByLabel('Nombre', { exact: true });
+  const type = page.getByLabel('Tipo de edificio', { exact: true });
+  const saveStatus = page.locator('[data-profile-save-status]');
+  await openProfile('Obra de prueba');
+  await name.fill('Ficha actualizada');
+  await expect(saveStatus).toHaveText('Guardado automáticamente');
+  await expect(page.getByRole('button', { name: 'Descartar pendientes', exact: true })).toBeHidden();
+  await expect(name).toBeFocused();
+  await expect(page.locator('[data-project-context-name]')).toHaveText('Ficha actualizada');
+  await type.fill('Edificio de viviendas');
+  await page.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Obras', exact: true })).toBeVisible();
+  const saves = await page.evaluate(() => window.__calls.filter(call => call.command === 'save_management_record').map(call => call.args.record));
+  expect(saves.map(record => record.revision)).toEqual([0, 1]);
+  expect(saves[0].id).toBe(saves[1].id);
+  expect(saves[1]).toMatchObject({ name: 'Ficha actualizada', attributes: { building_type: 'Edificio de viviendas' } });
+  await openProfile('Ficha actualizada');
+  await expect(name).toHaveValue('Ficha actualizada');
+  await expect(type).toHaveValue('Edificio de viviendas');
+  await page.getByRole('button', { name: '← Tablero de obra', exact: true }).click();
+  await page.getByRole('button', { name: 'Cliente y proveedores vinculados', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Editar obra', exact: true });
+  await dialog.getByLabel('Nombre de la obra', { exact: true }).fill('Nombre unificado');
+  await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.locator('[data-project-context-name]')).toHaveText('Nombre unificado');
+  await expect(page.getByRole('region', { name: 'Tablero general de la obra' })).toContainText('Nombre unificado');
+  await page.getByRole('button', { name: 'Editar proyecto', exact: true }).first().click();
+  await expect(name).toHaveValue('Nombre unificado');
+});
+
+test('a failed project autosave keeps the typed fields and can be retried', async ({ page }) => {
+  await bridge(page);
+  await page.getByRole('row').filter({ hasText: 'Obra de prueba' }).getByRole('button', { name: 'Editar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar proyecto', exact: true }).first().click();
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    window.failProfileSave = true;
+    tauri.invoke = async (command, args) => {
+      if (command === 'save_management_record' && window.failProfileSave) throw new Error('Disco no disponible');
+      return invoke(command, args);
+    };
+  });
+  const name = page.getByLabel('Nombre', { exact: true });
+  await name.fill('Ficha por reintentar');
+  await expect(page.locator('[data-profile-save-status]')).toContainText('Disco no disponible');
+  await page.getByRole('button', { name: '← Inicio', exact: true }).click();
+  await expect(name).toHaveValue('Ficha por reintentar');
+  await page.evaluate(() => { window.failProfileSave = false; });
+  await page.getByRole('button', { name: '← Tablero de obra', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Tablero general de la obra' })).toContainText('Ficha por reintentar');
 });
 
 test('global portfolio remains available from home and is separate from an open project',async({page})=>{
  await bridge(page);await page.getByRole('button',{name:'Cartera de obras',exact:true}).click();await expect(page.getByRole('heading',{name:'Cartera de obras',exact:true})).toBeVisible();await expect(page.getByRole('region',{name:'Contexto de la obra'})).toHaveCount(0);
  await page.getByRole('button',{name:'Informe PDF',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Guardado en'})).toBeVisible();
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await expect(page.getByRole('button',{name:'Cartera de obras',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Tablero',exact:true}).click();await expect(page.locator('.context-help').filter({hasText:'presupuesto activo indicado arriba'})).toBeVisible();
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await expect(page.getByRole('button',{name:'Cartera de obras',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Tablero',exact:true}).click();await expect(page.locator('.context-help').filter({hasText:'presupuesto activo indicado arriba'})).toBeVisible();
 });
 
 test('public print identity and logo persist independently and appear in client printing',async({page})=>{
  await bridge(page);await page.getByRole('button',{name:'Organizaciones',exact:true}).click();await page.getByRole('row').filter({hasText:'Mi organización'}).getByRole('button',{name:'Abrir',exact:true}).click();await page.getByLabel('Razón social / empresa',{exact:true}).fill('Constructora Sur');await page.getByLabel('Nombre del profesional',{exact:true}).fill('Profesional público');await page.getByLabel('CUIT / identificación fiscal',{exact:true}).fill('30-123');await page.getByLabel('Correo público',{exact:true}).fill('publico@example.test');
  await page.locator('[name=print-logo]').setInputFiles({name:'logo.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP43qH1HwAGzAKpX36DZQAAAABJRU5ErkJggg==','base64')});await expect(page.getByRole('img',{name:'Logotipo público',exact:true})).toBeVisible();await page.getByRole('button',{name:'Guardar organización',exact:true}).click();
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_organization').at(-1).args);expect(saved.profile.logo_png.length).toBeGreaterThan(30);expect(saved.profile.company_name).toBe('Constructora Sur');
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await expect(page.locator('.print-preview-heading')).toContainText('Constructora Sur');await expect(page.getByRole('img',{name:'Logotipo del emisor',exact:true})).toBeVisible();await expect(page.getByRole('columnheader',{name:'Costo directo',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await expect(page.locator('.print-preview-heading')).toContainText('Constructora Sur');await expect(page.getByRole('img',{name:'Logotipo del emisor',exact:true})).toBeVisible();await expect(page.getByRole('columnheader',{name:'Costo directo',exact:true})).toHaveCount(0);
  await page.getByRole('combobox',{name:'Contenido para el cliente',exact:true}).selectOption('sheet_price');await page.getByRole('textbox',{name:'Condiciones y observaciones públicas',exact:true}).fill('Validez: 15 días');await page.getByRole('button',{name:'Generar documento',exact:true}).click();await expect(page.locator('.print-export-result')).toContainText('presupuesto.pdf');expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='open_export_pdf').at(-1).args.path)).toContain('.pdf');
 });
 
 test('internal and incidence printing preserve entered conditions and can export Excel',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await page.getByRole('textbox',{name:'Condiciones y observaciones públicas',exact:true}).fill('Condición conservada');await page.getByRole('combobox',{name:'Presentación',exact:true}).selectOption('internal');await expect(page.getByRole('textbox',{name:'Condiciones y observaciones públicas',exact:true})).toHaveValue('Condición conservada');await expect(page.getByRole('columnheader',{name:'Costo directo',exact:true})).toBeVisible();await expect(page.locator('.print-preview')).toContainText('Determinación de precio');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await page.getByRole('textbox',{name:'Condiciones y observaciones públicas',exact:true}).fill('Condición conservada');await page.getByRole('combobox',{name:'Presentación',exact:true}).selectOption('internal');await expect(page.getByRole('textbox',{name:'Condiciones y observaciones públicas',exact:true})).toHaveValue('Condición conservada');await expect(page.getByRole('columnheader',{name:'Costo directo',exact:true})).toBeVisible();await expect(page.locator('.print-preview')).toContainText('Determinación de precio');
  await page.getByRole('combobox',{name:'Presentación',exact:true}).selectOption('incidences');await expect(page.getByRole('columnheader',{name:'Incidencia %',exact:true})).toBeVisible();await expect(page.locator('.print-preview')).toContainText('Incidencia total: 100 %');await page.getByRole('combobox',{name:'Salida',exact:true}).selectOption('xlsx');await page.getByRole('button',{name:'Generar documento',exact:true}).click();await expect(page.locator('.print-export-result')).toContainText('.xlsx');expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='open_export_pdf').length)).toBe(0);
 });
 
 test('reader failures keep the generated PDF available to reopen',async({page})=>{
- await bridge(page,{readerFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await page.getByRole('combobox',{name:'Contenido para el cliente',exact:true}).selectOption('sheet_price');await page.getByRole('button',{name:'Generar documento',exact:true}).click();await expect(page.locator('.print-export-result')).toContainText('No hay lector PDF asociado');await expect(page.getByRole('button',{name:'Abrir PDF',exact:true})).toBeVisible();await expect(page.locator('.print-export-result')).toContainText('.pdf');
+ await bridge(page,{readerFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await page.getByRole('combobox',{name:'Contenido para el cliente',exact:true}).selectOption('sheet_price');await page.getByRole('button',{name:'Generar documento',exact:true}).click();await expect(page.locator('.print-export-result')).toContainText('No hay lector PDF asociado');await expect(page.getByRole('button',{name:'Abrir PDF',exact:true})).toBeVisible();await expect(page.locator('.print-export-result')).toContainText('.pdf');
 });
 
 test('organization default preselects only new projects and external identity is readonly',async({page})=>{
  await bridge(page,{organizations:true});await page.getByRole('button',{name:'Organizaciones',exact:true}).click();await expect(page.getByRole('button',{name:'Datos de impresión',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Organización',exact:true})).toHaveCount(0);
  const external=page.getByRole('row').filter({hasText:'Organización recibida'});await expect(external).toContainText('Externa · solo lectura');await expect(external.getByRole('button',{name:'Usar como predeterminada',exact:true})).toBeDisabled();await external.getByRole('button',{name:'Consultar',exact:true}).click();await expect(page.getByLabel('Razón social / empresa',{exact:true})).toBeDisabled();await expect(page.getByRole('button',{name:'Guardar organización',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Volver a organizaciones',exact:true}).click();await page.getByRole('row').filter({hasText:'Otra propia'}).getByRole('button',{name:'Usar como predeterminada',exact:true}).click();await expect(page.getByRole('row').filter({hasText:'Otra propia'})).toContainText('✓ Para obras nuevas');
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Editar',exact:true}).click();await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true})).toHaveValue('org-own');await page.getByRole('button',{name:'Cerrar',exact:true}).first().click();
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Editar',exact:true}).click();await page.getByRole('button',{name:'Cliente y proveedores vinculados',exact:true}).click();await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true})).toHaveValue('org-own');await page.getByRole('button',{name:'Cerrar',exact:true}).first().click();
+ await page.getByRole('button',{name:'← Inicio',exact:true}).click();
  await page.getByRole('button',{name:'＋ Nueva obra',exact:true}).click();await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true})).toHaveValue('org-other');await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true}).locator('option')).toHaveCount(2);await page.getByLabel('Nombre de la obra',{exact:true}).fill('Obra de otra organización');await page.getByRole('button',{name:'Guardar',exact:true}).click();expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='create_project').at(-1).args.organizationId)).toBe('org-other');await expect(page.getByRole('row').filter({hasText:'Obra de prueba'})).toContainText('Mi organización');
 });
 
 test('new own organizations can be edited and default changes do not replace the print owner',async({page})=>{
  await bridge(page,{organizations:true});await page.getByRole('button',{name:'Organizaciones',exact:true}).click();await page.getByRole('button',{name:'Nueva organización',exact:true}).click();await page.getByLabel('Nombre de la organización',{exact:true}).fill('Empresa nueva');await page.getByRole('button',{name:'Crear organización',exact:true}).click();await expect(page.getByLabel('Razón social / empresa',{exact:true})).toHaveValue('Empresa nueva');await page.getByLabel('Correo público',{exact:true}).fill('nuevo@example.test');await page.getByRole('button',{name:'Guardar organización',exact:true}).click();
  await page.getByRole('button',{name:'Volver a organizaciones',exact:true}).click();await page.getByRole('row').filter({hasText:'Otra propia'}).getByRole('button',{name:'Usar como predeterminada',exact:true}).click();await page.screenshot({path:test.info().outputPath('cpobras-organizations.png')});
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await expect(page.locator('.print-preview-heading')).not.toContainText('Emisor B');
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await expect(page.locator('.print-preview-heading')).not.toContainText('Emisor B');
 });
 
 test('clients and suppliers stay separate and importing adds a role without duplicating a person',async({page})=>{
@@ -674,7 +1012,8 @@ test('project quick creation and importing contacts preserve the project form an
 });
 
 test('editing a project can create and select a supplier while retaining its client and organization',async({page})=>{
- await bridge(page,{people:true});await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Editar',exact:true}).click();await page.getByLabel('Nombre de la obra',{exact:true}).fill('Obra con proveedor nuevo');await page.getByRole('button',{name:'＋ Crear proveedor',exact:true}).click();const child=page.getByRole('dialog',{name:'Nuevo proveedor',exact:true});await child.getByLabel('Nombre / razón social',{exact:true}).fill('Proveedor nuevo de obra');await child.getByLabel('CUIT / identificación',{exact:true}).fill('30-55555555-5');await child.getByRole('button',{name:'Crear proveedor',exact:true}).click();await expect(page.getByRole('combobox',{name:'Cliente / comitente',exact:true})).toHaveValue('client-1');await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true})).toHaveValue('org-own');await expect(page.getByRole('checkbox',{name:'Proveedor nuevo de obra',exact:false})).toBeChecked();await expect(page.getByLabel('Nombre de la obra',{exact:true})).toHaveValue('Obra con proveedor nuevo');await page.getByRole('button',{name:'Guardar',exact:true}).click();expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='update_project').at(-1).args.supplierIds.length)).toBe(1);
+ await bridge(page,{people:true});await page.getByRole('row').filter({hasText:'Obra de prueba'}).getByRole('button',{name:'Editar',exact:true}).click();await page.getByRole('button',{name:'Cliente y proveedores vinculados',exact:true}).click();await page.getByLabel('Nombre de la obra',{exact:true}).fill('Obra con proveedor nuevo');await page.getByRole('button',{name:'＋ Crear proveedor',exact:true}).click();const child=page.getByRole('dialog',{name:'Nuevo proveedor',exact:true});await child.getByLabel('Nombre / razón social',{exact:true}).fill('Proveedor nuevo de obra');await child.getByLabel('CUIT / identificación',{exact:true}).fill('30-55555555-5');await child.getByRole('button',{name:'Crear proveedor',exact:true}).click();await expect(page.getByRole('combobox',{name:'Cliente / comitente',exact:true})).toHaveValue('client-1');await expect(page.getByRole('combobox',{name:'Organización de la obra',exact:true})).toHaveValue('org-own');await expect(page.getByRole('checkbox',{name:'Proveedor nuevo de obra',exact:false})).toBeChecked();await expect(page.getByLabel('Nombre de la obra',{exact:true})).toHaveValue('Obra con proveedor nuevo');await page.getByRole('button',{name:'Guardar',exact:true}).click();expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='update_project').at(-1).args.supplierIds.length)).toBe(1);
+ await page.getByRole('button',{name:'← Inicio',exact:true}).click();
  await page.getByRole('button',{name:'Clientes',exact:true}).click();await expect(page.getByRole('row').filter({hasText:'Proveedor nuevo de obra'})).toHaveCount(0);await page.getByRole('button',{name:'Proveedores',exact:true}).click();await expect(page.getByRole('row').filter({hasText:'Proveedor nuevo de obra'})).toBeVisible();await page.screenshot({path:test.info().outputPath('cpobras-person-suppliers.png')});
 });
 
@@ -736,7 +1075,7 @@ test('received P2P projects open from home in the normal workspace without mixin
  await expect(page.locator('.context-title')).toContainText('Obra remota de María');await expect(page.locator('.status-pill')).toContainText('En elaboración · Solo lectura');
  await expect(page.locator('.line-row')).toContainText('Hormigón');await expect(page.getByRole('button',{name:'Emitir',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Planificación',exact:true}).click();await expect(page.locator('main')).toContainText('Replanteo remoto');await expect(page.getByRole('button',{name:'Nueva tarea / hito',exact:true})).toBeDisabled();
- await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();await expect(page.getByRole('button',{name:'Nuevo registro',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Proyecto',exact:true}).click();await expect(page.getByRole('button',{name:'Nuevo registro',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'← Inicio',exact:true}).click();
  await expect(page.locator('main')).toContainText('Obra de prueba');await expect(page.locator('main')).toContainText('Obra remota de María');
  await page.getByPlaceholder('⌕ Buscar...', {exact:true}).fill('Estudio de María');await expect(row).toBeVisible();
@@ -771,7 +1110,7 @@ test('external workspace disables unauthorized sections while preserving allowed
 
 
 test('issued budget can explicitly return to draft and be issued again',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await expect(page.locator('[data-action=modal-line]')).toBeDisabled();
  page.on('dialog',d=>d.accept());
  await page.getByRole('button',{name:'Volver a En elaboración',exact:true}).click();
@@ -784,7 +1123,7 @@ test('issued budget can explicitly return to draft and be issued again',async({p
 
 
 test('unit composition can be saved as an ACU pattern from the budget',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await expect(page.getByRole('button',{name:'＋ Partida ACU',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'＋ Desde ACU',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Patrones de cómputo',exact:true})).toBeVisible();
@@ -798,7 +1137,7 @@ test('unit composition can be saved as an ACU pattern from the budget',async({pa
 });
 
 test('PERT creates budget tasks, connects precedences, preserves node movement and shares durations with Gantt',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
  await page.getByRole('tab',{name:'PERT',exact:true}).click();
  await page.getByRole('button',{name:'Añadir',exact:true}).first().click();await expect(page.locator('.pert-node')).toHaveCount(1);
  await page.getByRole('button',{name:'Ver / editar tarea',exact:true}).click();await page.getByLabel('Nombre',{exact:true}).fill('Excavación');await page.getByText('Estimación PERT (opcional)',{exact:true}).first().click();await page.getByLabel('Calcular duración con tres estimaciones').check();
@@ -818,7 +1157,7 @@ test('PERT creates budget tasks, connects precedences, preserves node movement a
 
 test('project dashboard edits physical data, expands its map and lists active budgets first',async({page})=>{
  await bridge(page,{context:true});await page.route('https://www.openstreetmap.org/**',route=>route.fulfill({contentType:'text/html',body:'<p>Mapa de prueba</p>'}));
- await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();
+ await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Proyecto',exact:true}).click();
  await expect(page.getByRole('region',{name:'Tablero general de la obra'})).toBeVisible();
  await expect(page.locator('.dashboard-budget').first()).toContainText('En elaboración');
  await page.getByRole('button',{name:'Editar proyecto',exact:true}).first().click();await page.getByLabel('Nombre',{exact:true}).fill('Vivienda familiar');await page.getByLabel('Tipo de edificio',{exact:true}).fill('Vivienda');await page.getByLabel('Superficie estimada (m²)',{exact:true}).fill('120');await page.getByLabel('Memoria descriptiva',{exact:true}).fill('Construcción de una vivienda de dos plantas.');await page.getByText('Datos adicionales y parámetros económicos',{exact:true}).click();await page.getByLabel('Latitud',{exact:true}).fill('-34.60');await page.getByLabel('Longitud',{exact:true}).fill('-58.38');await page.getByRole('button',{name:'Guardar ficha',exact:true}).click();
@@ -828,20 +1167,20 @@ test('project dashboard edits physical data, expands its map and lists active bu
 });
 
 test('measured quantities have a badge while manually entered quantities do not',async({page})=>{
- await bridge(page,{measured:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await expect(page.locator('.line-row .metrado-tag')).toHaveText('Metrado');
+ await bridge(page,{measured:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await expect(page.locator('.line-row .metrado-tag')).toHaveText('Metrado');
  const tabs=await page.locator('.menu-bar [data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action));expect(tabs.indexOf('open-planning')).toBeLessThan(tabs.indexOf('open-operations'));
 });
 
 test('reordering previews its insertion position and cancelling a file picker preserves the description',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();
  await page.evaluate(()=>{const handle=document.querySelector('[data-price-drag]'),target=document.querySelectorAll('[data-price-row]')[1],transfer=new DataTransfer(),rect=target.getBoundingClientRect();window.__dragTransfer=transfer;handle.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:transfer}));target.dispatchEvent(new DragEvent('dragover',{bubbles:true,dataTransfer:transfer,clientY:rect.top+2}));});
  await expect(page.locator('[data-price-row].drop-before')).toHaveCount(1);expect(await page.locator('[data-price-row].drop-before').evaluate(el=>getComputedStyle(el).animationName)).toBe('drop-target');
  await page.evaluate(()=>document.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:window.__dragTransfer})));await expect(page.locator('[data-price-row].drop-before')).toHaveCount(0);
- await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();await page.getByLabel('Descripción del archivo',{exact:true}).fill('Plano para adjuntar');await page.getByRole('button',{name:'Agregar archivo…',exact:true}).click();await expect(page.getByLabel('Descripción del archivo',{exact:true})).toHaveValue('Plano para adjuntar');
+ await page.getByRole('button',{name:'Proyecto',exact:true}).click();await page.getByLabel('Descripción del archivo',{exact:true}).fill('Plano para adjuntar');await page.getByRole('button',{name:'Agregar archivo…',exact:true}).click();await expect(page.getByLabel('Descripción del archivo',{exact:true})).toHaveValue('Plano para adjuntar');
 });
 
 test('PERT camera pans freely, zooms and keeps page focus after a node is saved',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'PERT',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'PERT',exact:true}).click();
  const viewport=page.locator('[data-pert-viewport]');const before=await viewport.boundingBox();await page.getByRole('button',{name:'Añadir',exact:true}).first().click();await expect(page.locator('.pert-node')).toHaveCount(1);expect((await viewport.boundingBox()).height).toBe(before.height);
  await page.getByRole('button',{name:'Alejar PERT',exact:true}).click();await expect(page.locator('[data-pert-zoom]')).toHaveText('80 %');
  await viewport.scrollIntoViewIfNeeded();const b=await viewport.boundingBox();await page.mouse.move(b.x+b.width-60,b.y+b.height-80);await page.mouse.down();await page.mouse.move(b.x+b.width-120,b.y+b.height-130,{steps:5});await page.mouse.up();
@@ -853,7 +1192,7 @@ test('PERT camera pans freely, zooms and keeps page focus after a node is saved'
 });
 
 test('task segments conserve their source and expose separate durations and progress',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'PERT',exact:true}).click();await page.getByRole('button',{name:'Añadir',exact:true}).first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'PERT',exact:true}).click();await page.getByRole('button',{name:'Añadir',exact:true}).first().click();
  await page.getByRole('button',{name:'Ver / editar tarea',exact:true}).click();await page.getByRole('button',{name:'Dividir en tramos',exact:true}).click();await page.getByLabel('Porcentaje para el primer tramo',{exact:true}).fill('30');await page.getByLabel('Duración del primer tramo',{exact:true}).fill('2');await page.getByLabel('Duración del segundo tramo',{exact:true}).fill('3');await page.getByRole('button',{name:'Dividir tarea',exact:true}).click();
  await expect(page.locator('.pert-node')).toHaveCount(2);await expect(page.locator('.pert-node').first()).toContainText('30 %');await expect(page.locator('.pert-node').nth(1)).toContainText('70 %');
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_project_plan').at(-1).args.plan);expect(saved.tasks[0].estimate_line_id).toBe(saved.tasks[1].estimate_line_id);expect(saved.tasks.map(t=>t.duration_days)).toEqual([2,3]);expect(saved.tasks[1].predecessors[0].task_id).toBe(saved.tasks[0].id);
@@ -862,7 +1201,7 @@ test('task segments conserve their source and expose separate durations and prog
 });
 
 test('map opens over South America, selects a pin visually and saves coordinates to the current work',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();await expect(page.locator('[data-work-map] .map-tile').first()).toHaveAttribute('src',/tile.openstreetmap.org\/2\//);
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Proyecto',exact:true}).click();await expect(page.locator('[data-work-map] .map-tile').first()).toHaveAttribute('src',/tile.openstreetmap.org\/2\//);
  await page.getByRole('button',{name:'📍 Elegir ubicación',exact:true}).click();const map=page.locator('[data-work-map]');await map.click({position:{x:120,y:150}});const pin=await page.locator('[data-map-pin]').boundingBox();await page.mouse.move(pin.x+pin.width/2,pin.y+pin.height/2);await page.mouse.down();await page.mouse.move(pin.x+pin.width/2+25,pin.y+pin.height/2-20,{steps:6});await page.mouse.up();await page.getByRole('button',{name:'Guardar ubicación',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').length)).toBe(1);
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').at(-1).args.record);expect(saved.kind).toBe('project_profile');expect(saved.attributes.address).toBe('Avenida de prueba 123');expect(saved.attributes.locality).toBe('Rosario');expect(Number(saved.attributes.latitude)).toBeLessThan(0);expect(Number(saved.attributes.longitude)).toBeLessThan(0);await expect(page.getByRole('button',{name:'📍 Elegir ubicación',exact:true})).toBeVisible();await expect(page.locator('[data-map-pin]')).toHaveCount(1);
@@ -870,7 +1209,7 @@ test('map opens over South America, selects a pin visually and saves coordinates
 });
 
 test('Gantt uses actual dates, calendar header tiers and free horizontal panning',async({page})=>{
- await bridge(page,{ganttDates:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'Gantt',exact:true}).click();await page.getByText('Calendario de la obra',{exact:true}).click();await page.getByLabel('Inicio del proyecto',{exact:true}).fill('2026-11-09');await page.getByRole('button',{name:'Guardar calendario',exact:true}).click();
+ await bridge(page,{ganttDates:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'Gantt',exact:true}).click();await page.getByText('Calendario de la obra',{exact:true}).click();await page.getByLabel('Inicio del proyecto',{exact:true}).fill('2026-11-09');await page.getByRole('button',{name:'Guardar calendario',exact:true}).click();
  await page.getByRole('button',{name:'Nueva tarea / hito',exact:true}).click();await page.getByLabel('Nombre',{exact:true}).fill('Trabajo semanal');await page.getByLabel('Duración en días laborables (0 = hito)').fill('6');await page.getByRole('button',{name:'Guardar tarea y recalcular',exact:true}).click();
  await expect(page.locator('.gantt-calendar-header [aria-label=Años]')).toContainText('2026');await expect(page.locator('.gantt-calendar-header [aria-label=Meses]')).toContainText('Noviembre');await expect(page.locator('.gantt-header-tier').nth(2)).toContainText('Sem.');await expect(page.locator('[data-gantt-date="2026-11-14"]')).toHaveClass(/is-weekend/);await expect(page.locator('[data-gantt-date="2026-11-15"]')).toHaveClass(/is-weekend/);
  expect(await page.locator('.gantt-bar').evaluate(el=>Math.round(el.getBoundingClientRect().width))).toBe(256);
@@ -886,7 +1225,7 @@ test('Gantt uses actual dates, calendar header tiers and free horizontal panning
 });
 
 test('calendar keeps multiple selected dates, descriptions and exceptional workdays after saving',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByText('Calendario de la obra',{exact:true}).click();await page.getByLabel('Mes del calendario',{exact:true}).fill('2026-11');await page.getByLabel('Mes del calendario',{exact:true}).dispatchEvent('change');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByText('Calendario de la obra',{exact:true}).click();await page.getByLabel('Mes del calendario',{exact:true}).fill('2026-11');await page.getByLabel('Mes del calendario',{exact:true}).dispatchEvent('change');
  await page.getByRole('button',{name:'Marcar 2026-11-13',exact:true}).click();await page.getByLabel('Descripción 2026-11-13',{exact:true}).fill('Feriado de la obra');await page.getByRole('button',{name:'Marcar 2026-11-14',exact:true}).click();await expect(page.getByLabel('Descripción 2026-11-13',{exact:true})).toHaveValue('Feriado de la obra');await page.getByLabel('Descripción 2026-11-14',{exact:true}).fill('Recuperación de jornada');await page.getByLabel('Laborable 2026-11-14',{exact:true}).check();
  await expect(page.locator('.planning-calendar')).toHaveAttribute('open','');await expect(page.getByRole('button',{name:'Marcar 2026-11-14',exact:true})).toHaveClass(/exception-working/);
  await page.getByRole('button',{name:'Mes siguiente',exact:true}).click();await page.getByRole('button',{name:'Mes anterior',exact:true}).click();await expect(page.getByLabel('Descripción 2026-11-14',{exact:true})).toHaveValue('Recuperación de jornada');
@@ -896,11 +1235,11 @@ test('calendar keeps multiple selected dates, descriptions and exceptional workd
 });
 
 test('a failed address lookup still saves the selected location and reports pending verification',async({page})=>{
- await bridge(page,{geocodeFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();await page.getByRole('button',{name:'📍 Elegir ubicación',exact:true}).click();await page.locator('[data-work-map]').click({position:{x:140,y:120}});await page.getByRole('button',{name:'Guardar ubicación',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').length)).toBe(1);const attrs=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').at(-1).args.record.attributes);expect(attrs.latitude).toBeTruthy();expect(attrs.longitude).toBeTruthy();expect(attrs.address_lookup_status).toBe('pending');await expect(page.locator('.toast')).toContainText('No se pudo obtener la dirección');await expect(page.locator('.card-profile')).toContainText('Dirección pendiente');
+ await bridge(page,{geocodeFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Proyecto',exact:true}).click();await page.getByRole('button',{name:'📍 Elegir ubicación',exact:true}).click();await page.locator('[data-work-map]').click({position:{x:140,y:120}});await page.getByRole('button',{name:'Guardar ubicación',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').length)).toBe(1);const attrs=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_management_record').at(-1).args.record.attributes);expect(attrs.latitude).toBeTruthy();expect(attrs.longitude).toBeTruthy();expect(attrs.address_lookup_status).toBe('pending');await expect(page.locator('.toast')).toContainText('No se pudo obtener la dirección');await expect(page.locator('.card-profile')).toContainText('Dirección pendiente');
 });
 
 test('monthly rentals keep contract dates, quantities and payment terms in price determination',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();
  await page.locator('.price-right').getByRole('button',{name:'Con detalle',exact:true}).click();await page.getByRole('button',{name:'＋ Ítem',exact:true}).click();
  await page.getByLabel('Descripción del detalle').fill('Baños químicos');await page.getByLabel('Cantidad del detalle').fill('2');await page.getByLabel('Precio del detalle ARS').fill('150000');
  await page.getByLabel('Calcular por período').check();await page.getByLabel('Inicio del alquiler',{exact:true}).fill('2026-11-01');await page.getByLabel('Fin del alquiler',{exact:true}).fill('2027-01-31');await page.getByLabel('Día de vencimiento mensual').fill('5');
@@ -908,7 +1247,7 @@ test('monthly rentals keep contract dates, quantities and payment terms in price
  const item=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_price_definition').at(-1).args.definition.rows.find(r=>r.role==='overhead').items[0]);expect(item.quantity).toBe('2');expect(item.periodic).toEqual({start:'2026-11-01',end:'2027-01-31',payment_day:5,prorate:true});
 });
 test('certification cuts save financing settings and can be marked directly on the Gantt',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
  await page.getByRole('tab',{name:'Gantt',exact:true}).click();await page.getByRole('button',{name:'Marcar cortes de certificación',exact:true}).click();await page.locator('button[data-gantt-date="2026-11-15"]').click();
  let saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_project_plan').at(-1).args.plan.finance);expect(saved.cut_dates).toEqual(['2026-11-15']);
  const date=page.locator('button[data-action="plan-cut-date"]:not([data-date="2026-11-15"])').nth(3);const selected=await date.getAttribute('data-date');await date.click();
@@ -918,7 +1257,7 @@ test('financial periods show stock offsets and partial invoices can link to mont
  const rental={row_id:'row-rental',item_id:'item-rental',description:'Baño químico',currency:'ARS',period_start:'2026-11-01',period_end:'2026-11-30',due_date:'2026-11-05',amount:'300',invoiced:'0',unbilled:'300'};
  const material={resource_id:'resource-1',description:'Arena',unit:'m³',required:'10',from_stock:'6',pending_order:'1',purchase:'3',cost:'300'};
  await bridge(page,{financialReport:{recurring_costs:[rental],financial_projection:{currency:'ARS',as_of:'2026-11-05',opening_cash:'100',additional_cash:'500',warnings:[],periods:[{start:'2026-11-06',end:'2026-11-30',gross:'1000',advance:'100',retention:'50',net:'850',collection_date:'2026-12-15',expenses:'600',receipts:'0',additional_cash:'500',materials:[material]}],events:[{date:'2026-11-13',description:'Cuadrilla semanal',income:'0',expense:'600',balance:'-500'}]}}});
- await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Finanzas',exact:true}).click();
+ await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Finanzas',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Previsión financiera · ARS',exact:true})).toBeVisible();
  await page.getByText('Ver períodos, materiales y calendario',{exact:true}).click();
  await page.getByText(/^Período 2026-11-06 → 2026-11-30/).click();
@@ -928,61 +1267,61 @@ test('financial periods show stock offsets and partial invoices can link to mont
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='post_operation').at(-1).args.operation);expect(saved.price_cost).toEqual({row_id:'row-rental',item_id:'item-rental',period_start:'2026-11-01'});expect(saved.amount).toBe('120');
 });
 test('consultation date appears in finance and is absent in materials and site book',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Finanzas',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toBeVisible();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toHaveCount(0);await page.getByRole('button',{name:'Finanzas',exact:true}).click();await expect(page.getByLabel('Consultar al',{exact:true})).toBeVisible();
 });
 
 test('general calendar is managed from Home while a project can override a holiday without changing its origin',async({page})=>{
  await bridge(page,{now:'2026-11-08T12:00:00Z',generalCalendar:{revision:0,nonworking_weekdays:[5,6],exceptions:{'2026-11-09':{description:'Feriado nacional',working:false}}}});
  await page.getByRole('button',{name:'Datos generales',exact:true}).click();await expect(page.getByRole('heading',{name:'Calendario general',exact:true})).toBeVisible();await page.getByLabel('Laborable 2026-11-09',{exact:true}).check();await page.getByRole('button',{name:'Guardar calendario general',exact:true}).click();
  const general=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_general_calendar').at(-1).args.calendar);expect(general.exceptions['2026-11-09'].working).toBe(true);
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
  await page.getByRole('tab',{name:'Gantt',exact:true}).click();await expect(page.getByText('Líneas base e historial de revisiones',{exact:true})).toHaveCount(0);await expect(page.locator('[data-gantt-date="2026-11-09"]')).toHaveAttribute('title',/Feriado nacional.*Laborable/);
  await page.getByText('Calendario de la obra',{exact:true}).click();await page.getByText('Feriados heredados del calendario general',{exact:true}).click();await page.getByRole('button',{name:'Cambiar solo en esta obra',exact:true}).click();await page.getByRole('button',{name:'Guardar calendario',exact:true}).click();
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_project_plan').at(-1).args.plan);expect(saved.calendar_overrides.exceptions['2026-11-09'].working).toBe(false);await expect(page.locator('[data-gantt-date="2026-11-09"]')).toHaveAttribute('title',/Feriado nacional.*No laborable/);
 });
 test('published index scores are shared data and each budget saves its weighted agreement',async({page})=>{
  await bridge(page,{indexPoints:[{id:'ipc',series:'IPC',period:'2026-08',value:'100',publication_date:'2026-09-01',source:'https://example.org/ipc'}]});await page.getByRole('button',{name:'Datos generales',exact:true}).click();await page.getByLabel('Serie del índice',{exact:true}).fill('CAC');await page.getByLabel('Mes del puntaje',{exact:true}).fill('2026-09');await page.getByLabel('Puntaje publicado',{exact:true}).fill('1250.5');await page.getByLabel('Fecha de publicación',{exact:true}).fill('2026-10-10');await page.getByLabel('Enlace de la fuente',{exact:true}).fill('https://example.org/cac');await page.getByRole('button',{name:'Registrar publicación',exact:true}).click();await expect(page.getByRole('cell',{name:'CAC',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Acuerdo de ajuste del presupuesto',exact:true}).click();
+ await page.getByRole('button',{name:'Inicio / Obras',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Acuerdo de ajuste del presupuesto',exact:true}).click();
  await page.getByLabel('Aplicar ajuste de índices',{exact:true}).check();await page.getByLabel('Período base del índice',{exact:true}).selectOption('2026-09');await page.getByLabel('Peso %',{exact:true}).fill('60');await page.getByRole('button',{name:'Agregar índice',exact:true}).click();await page.getByLabel('Índice',{exact:true}).nth(1).selectOption('IPC');await page.getByLabel('Período base del índice',{exact:true}).nth(1).selectOption('2026-08');await page.getByLabel('Peso %',{exact:true}).nth(1).fill('40');await page.getByRole('button',{name:'Guardar acuerdo',exact:true}).click();
  const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_adjustment_agreement').at(-1).args);expect(saved.definition.base_month).toBe('2026-08');expect(saved.definition.weights).toEqual([{series:'CAC',base_month:'2026-09',weight:'0.6'},{series:'IPC',base_month:'2026-08',weight:'0.4'}]);
 });
 test('planning starts in PERT and financial overview lives in management',async({page})=>{
- await bridge(page,{certificationOverview:[{cut:'2026-11-20',amount:'1000',next_expenses:'600',remainder:'400',index_status:'Provisorio',collection_date:'2026-11-23',state:'Previsto'}]});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await expect(page.getByRole('tab',{name:'PERT',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('heading',{name:'Certificaciones pactadas',exact:true})).toHaveCount(0);expect(await page.evaluate(()=>window.__calls.some(c=>c.command==='certification_overview'))).toBe(false);await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await expect(page.getByRole('heading',{name:'Certificaciones pactadas',exact:true})).toBeVisible();await expect(page.getByRole('columnheader',{name:'Gastos próxima etapa',exact:true})).toBeVisible();
+ await bridge(page,{certificationOverview:[{cut:'2026-11-20',amount:'1000',next_expenses:'600',remainder:'400',index_status:'Provisorio',collection_date:'2026-11-23',state:'Previsto'}]});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await expect(page.getByRole('tab',{name:'PERT',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('heading',{name:'Certificaciones pactadas',exact:true})).toHaveCount(0);expect(await page.evaluate(()=>window.__calls.some(c=>c.command==='certification_overview'))).toBe(false);await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await expect(page.getByRole('heading',{name:'Certificaciones pactadas',exact:true})).toBeVisible();await expect(page.getByRole('columnheader',{name:'Gastos próxima etapa',exact:true})).toBeVisible();
 });
 test('client draft saves extras and differences and generates preliminary without issuing',async({page})=>{
- await bridge(page,{issued:true,pendingDifferences:[{estimate_id:'estimate-1',source_id:'old-cert',source_number:'CERT-1',delta:'100'}]});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Modificar avances',exact:true}).click();await page.getByLabel('Avance acumulado Hormigón',{exact:true}).fill('50');await page.getByText('Adicionales y diferencias de ajuste',{exact:true}).click();await page.getByRole('button',{name:'Agregar adicional puntual',exact:true}).click();await page.getByLabel('Descripción',{exact:true}).fill('Movilización extraordinaria');await page.getByLabel('Motivo',{exact:true}).fill('Cambio solicitado');await page.getByLabel('Autorización del comitente',{exact:true}).fill('Orden 18');await page.getByLabel('Importe completo',{exact:true}).fill('500');await page.getByLabel('Ajustar índices',{exact:true}).check();await page.getByLabel(/CERT-1 · Diferencia/).check();await page.getByRole('button',{name:'Generar PRELIMINAR PDF',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='preview_pdf').length)).toBe(1);const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_certificate_draft').at(-1).args.draft);expect(saved.operation.reconcile_ids).toEqual(['old-cert']);expect(saved.operation.extras[0]).toMatchObject({description:'Movilización extraordinaria',amount:'500',adjustable:true});expect(await page.evaluate(()=>window.__calls.some(c=>c.command==='issue_certificate_draft'))).toBe(false);
+ await bridge(page,{issued:true,pendingDifferences:[{estimate_id:'estimate-1',source_id:'old-cert',source_number:'CERT-1',delta:'100'}]});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Modificar avances',exact:true}).click();await page.getByLabel('Avance acumulado Hormigón',{exact:true}).fill('50');await page.getByText('Adicionales y diferencias de ajuste',{exact:true}).click();await page.getByRole('button',{name:'Agregar adicional puntual',exact:true}).click();await page.getByLabel('Descripción',{exact:true}).fill('Movilización extraordinaria');await page.getByLabel('Motivo',{exact:true}).fill('Cambio solicitado');await page.getByLabel('Autorización del comitente',{exact:true}).fill('Orden 18');await page.getByLabel('Importe completo',{exact:true}).fill('500');await page.getByLabel('Ajustar índices',{exact:true}).check();await page.getByLabel(/CERT-1 · Diferencia/).check();await page.getByRole('button',{name:'Generar PRELIMINAR PDF',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='preview_pdf').length)).toBe(1);const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_certificate_draft').at(-1).args.draft);expect(saved.operation.reconcile_ids).toEqual(['old-cert']);expect(saved.operation.extras[0]).toMatchObject({description:'Movilización extraordinaria',amount:'500',adjustable:true});expect(await page.evaluate(()=>window.__calls.some(c=>c.command==='issue_certificate_draft'))).toBe(false);
 });
 test('an existing certification cut moves with a drag and still deletes with one click',async({page})=>{
- await bridge(page,{now:'2026-11-08T12:00:00Z'});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'Gantt',exact:true}).click();await page.getByRole('button',{name:'Marcar cortes de certificación',exact:true}).click();await page.locator('button[data-gantt-date="2026-11-12"]').click();
+ await bridge(page,{now:'2026-11-08T12:00:00Z'});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'Gantt',exact:true}).click();await page.getByRole('button',{name:'Marcar cortes de certificación',exact:true}).click();await page.locator('button[data-gantt-date="2026-11-12"]').click();
  await expect(page.locator('.gantt-toolbar')).toContainText('otro clic lo elimina');const cut=page.locator('button[data-gantt-date="2026-11-12"]');await page.locator(".gantt-board").scrollIntoViewIfNeeded();const box=await cut.boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+64,box.y+box.height/2,{steps:5});await page.mouse.up();
  await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_project_plan').at(-1).args.plan.finance.cut_dates)).toEqual(['2026-11-14']);await page.locator('button[data-gantt-date="2026-11-14"]').click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_project_plan').at(-1).args.plan.finance.cut_dates)).toEqual([]);
 });
-test('agreement stores advance recovery before adjustment independently of indices',async({page})=>{await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Acuerdo, anticipo y reparo',exact:true}).click();await page.getByLabel('Recuperación de anticipo % (antes del ajuste)',{exact:true}).fill('20');await page.getByLabel('Fondo de reparo %',{exact:true}).fill('5');await page.getByRole('button',{name:'Guardar acuerdo',exact:true}).click();const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_adjustment_agreement').at(-1).args);expect(saved.definition).toBe(null);expect(saved.terms.advance_recovery_percent).toBe('20');});
+test('agreement stores advance recovery before adjustment independently of indices',async({page})=>{await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Acuerdo, anticipo y reparo',exact:true}).click();await page.getByLabel('Recuperación de anticipo % (antes del ajuste)',{exact:true}).fill('20');await page.getByLabel('Fondo de reparo %',{exact:true}).fill('5');await page.getByRole('button',{name:'Guardar acuerdo',exact:true}).click();const saved=await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_adjustment_agreement').at(-1).args);expect(saved.definition).toBe(null);expect(saved.terms.advance_recovery_percent).toBe('20');});
 test('material and work quotation requests export clean supplier templates with readable filenames',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón casa');await page.locator('[data-request-source] input[type=checkbox]').check();await page.locator('[data-request-source] input[type=number]').fill('20');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await page.getByRole('button',{name:'Planilla para completar precios',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').length)).toBe(1);expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').at(-1).args.name)).toBe('Corralón casa.xlsx');const req=await page.evaluate(()=>window.__calls.filter(c=>c.command==='create_quotation_request').at(-1).args.request);expect(req.items[0].quantity).toBe('20');expect(req.items[0]).not.toHaveProperty('unit_price');await page.getByRole('button',{name:'Subcontrataciones',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Albañilería');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='create_quotation_request').at(-1).args.request.kind)).toBe('work');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón casa');await page.locator('[data-request-source] input[type=checkbox]').check();await page.locator('[data-request-source] input[type=number]').fill('20');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await page.getByRole('button',{name:'Planilla para completar precios',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').length)).toBe(1);expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').at(-1).args.name)).toBe('Corralón casa.xlsx');const req=await page.evaluate(()=>window.__calls.filter(c=>c.command==='create_quotation_request').at(-1).args.request);expect(req.items[0].quantity).toBe('20');expect(req.items[0]).not.toHaveProperty('unit_price');await page.getByRole('button',{name:'Subcontrataciones',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Albañilería');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='create_quotation_request').at(-1).args.request.kind)).toBe('work');
 });
 
 test('site book keeps editable drafts, confirms with consent, locks entries and paginates at thirty',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveCount(0);await page.getByLabel('Descripción del parte',{exact:true}).fill('Se hizo el replanteo');await page.getByRole('button',{name:'Guardar borrador',exact:true}).click();await expect(page.locator('.site-book tbody tr')).toContainText('PAR-0001');await page.getByRole('button',{name:'Editar',exact:true}).click();await page.getByLabel('Descripción del parte',{exact:true}).fill('Replanteo verificado');await page.getByRole('button',{name:'Guardar cambios del borrador',exact:true}).click();page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Confirmar',exact:true}).click();await expect(page.getByRole('button',{name:'Editar',exact:true})).toBeVisible();page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Confirmar',exact:true}).click();await expect(page.getByRole('button',{name:'Editar',exact:true})).toHaveCount(0);await expect(page.locator('.site-book tbody tr')).toContainText('Confirmado');await page.getByRole('button',{name:'PDF de partes confirmados',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').length)).toBe(1);
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await expect(page.getByLabel('Número / referencia',{exact:true})).toHaveCount(0);await page.getByLabel('Descripción del parte',{exact:true}).fill('Se hizo el replanteo');await page.getByRole('button',{name:'Guardar borrador',exact:true}).click();await expect(page.locator('.site-book tbody tr')).toContainText('PAR-0001');await page.getByRole('button',{name:'Editar',exact:true}).click();await page.getByLabel('Descripción del parte',{exact:true}).fill('Replanteo verificado');await page.getByRole('button',{name:'Guardar cambios del borrador',exact:true}).click();page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Confirmar',exact:true}).click();await expect(page.getByRole('button',{name:'Editar',exact:true})).toBeVisible();page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Confirmar',exact:true}).click();await expect(page.getByRole('button',{name:'Editar',exact:true})).toHaveCount(0);await expect(page.locator('.site-book tbody tr')).toContainText('Confirmado');await page.getByRole('button',{name:'PDF de partes confirmados',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_export_file').length)).toBe(1);
  await page.evaluate(()=>{const base=window.__siteEntries[0];window.__siteEntries=Array.from({length:31},(_,i)=>({...base,id:'entry-'+i,number:'PAR-'+String(i+1).padStart(4,'0'),description:'Parte '+i}));});await page.getByRole('button',{name:'Materiales y Acopio',exact:true}).click();await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await expect(page.locator('.site-book tbody tr')).toHaveCount(30);await expect(page.locator('.site-book tbody tr').first()).toContainText('PAR-0031');await page.getByRole('button',{name:'Siguiente',exact:true}).click();await expect(page.locator('.site-book tbody tr')).toHaveCount(1);await expect(page.locator('.site-book tbody tr')).toContainText('PAR-0001');await page.setViewportSize({width:1600,height:1000});await page.screenshot({path:test.info().outputPath('cpobras-site-book.png'),fullPage:true});
 });
 test('quotation prices are edited in the comparison grid, attachments stay with supplier and distribution creates an order',async({page})=>{
- await bridge(page,{materialRequirement:'10',financialReport:{needs:[{resource_id:'resource-1',required:'20',stock:'2',ordered:'5',received:'0',shortage:'18'}]}});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await expect(page.locator('.required-material')).toContainText('Acero');await page.locator('[data-request-source] input[type=checkbox]').check();await expect(page.locator('[data-request-source] input[type=number]')).toHaveValue('13');await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');const cell=page.locator('[data-quote-cell]');await cell.fill('100');await expect(page.locator('[data-quote-total]')).toContainText('1.300,00');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await page.locator('[data-action=ops-rfq-provider-menu]').first().click();await page.locator('[data-quote-attachment]').setInputFiles({name:'Oferta.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nOferta')});await expect(page.locator('.quote-provider-actions')).toHaveCount(0);await page.locator('[data-action=ops-rfq-provider-menu]').first().click();await expect(page.getByRole('button',{name:'Oferta.pdf',exact:true})).toBeVisible();await page.getByRole('button',{name:'Distribuir pedido',exact:true}).click();await expect(page.getByRole('dialog',{name:'Distribuir pedido',exact:true})).toContainText('Menor precio');await page.getByRole('button',{name:'Confirmar adjudicación',exact:true}).click();await expect(page.locator('.workflow-card').filter({hasText:'Pedidos a proveedores'})).toContainText('PED-0001');const award=await page.evaluate(()=>window.__calls.filter(c=>c.command==='award_quotation').at(-1).args);expect(award.choices).toHaveLength(1);expect(award.choices[0].quantity).toBe('13');await page.getByRole('button',{name:'Registrar entrega',exact:true}).click();await page.getByLabel('Acero · Pendiente: 13',{exact:true}).fill('5');await page.getByRole('button',{name:'Confirmar recepción',exact:true}).click();await expect(page.locator('.workflow-card').filter({hasText:'Pedidos a proveedores'})).toContainText('Parcial');await page.setViewportSize({width:1800,height:1100});await page.screenshot({path:test.info().outputPath('cpobras-material-quotes.png'),fullPage:true});
+ await bridge(page,{materialRequirement:'10',financialReport:{needs:[{resource_id:'resource-1',required:'20',stock:'2',ordered:'5',received:'0',shortage:'18'}]}});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await expect(page.locator('.required-material')).toContainText('Acero');await page.locator('[data-request-source] input[type=checkbox]').check();await expect(page.locator('[data-request-source] input[type=number]')).toHaveValue('13');await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');const cell=page.locator('[data-quote-cell]');await cell.fill('100');await expect(page.locator('[data-quote-total]')).toContainText('1.300,00');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await page.locator('[data-action=ops-rfq-provider-menu]').first().click();await page.locator('[data-quote-attachment]').setInputFiles({name:'Oferta.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nOferta')});await expect(page.locator('.quote-provider-actions')).toHaveCount(0);await page.locator('[data-action=ops-rfq-provider-menu]').first().click();await expect(page.getByRole('button',{name:'Oferta.pdf',exact:true})).toBeVisible();await page.getByRole('button',{name:'Distribuir pedido',exact:true}).click();await expect(page.getByRole('dialog',{name:'Distribuir pedido',exact:true})).toContainText('Menor precio');await page.getByRole('button',{name:'Confirmar adjudicación',exact:true}).click();await expect(page.locator('.workflow-card').filter({hasText:'Pedidos a proveedores'})).toContainText('PED-0001');const award=await page.evaluate(()=>window.__calls.filter(c=>c.command==='award_quotation').at(-1).args);expect(award.choices).toHaveLength(1);expect(award.choices[0].quantity).toBe('13');await page.getByRole('button',{name:'Registrar entrega',exact:true}).click();await page.getByLabel('Acero · Pendiente: 13',{exact:true}).fill('5');await page.getByRole('button',{name:'Confirmar recepción',exact:true}).click();await expect(page.locator('.workflow-card').filter({hasText:'Pedidos a proveedores'})).toContainText('Parcial');await page.setViewportSize({width:1800,height:1100});await page.screenshot({path:test.info().outputPath('cpobras-material-quotes.png'),fullPage:true});
 });
 test('only the open client certificate is editable in one chronological table',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await expect(page.getByRole('button',{name:'Modificar avances',exact:true})).toHaveCount(1);await expect(page.getByText('Certificados de avance',{exact:true})).toHaveCount(0);await expect(page.locator('.operations-page .data-grid')).toHaveCount(1);await expect(page.getByLabel('Inicio del período',{exact:true})).toHaveCount(0);await expect(page.locator('.data-grid')).toContainText('Pendiente');await page.getByRole('button',{name:'Modificar avances',exact:true}).click();await expect(page.getByLabel('Desde',{exact:true})).not.toBeEditable();await expect(page.getByLabel('Hasta',{exact:true})).not.toBeEditable();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await expect(page.getByRole('button',{name:'Modificar avances',exact:true})).toHaveCount(1);await expect(page.getByText('Certificados de avance',{exact:true})).toHaveCount(0);await expect(page.locator('.operations-page .data-grid')).toHaveCount(1);await expect(page.getByLabel('Inicio del período',{exact:true})).toHaveCount(0);await expect(page.locator('.data-grid')).toContainText('Pendiente');await page.getByRole('button',{name:'Modificar avances',exact:true}).click();await expect(page.getByLabel('Desde',{exact:true})).not.toBeEditable();await expect(page.getByLabel('Hasta',{exact:true})).not.toBeEditable();
 });
 
 test('subcontracts have their own request matrix and open contractor certificates from the awarded contract',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Subcontrataciones',exact:true}).click();await expect(page.getByRole('button',{name:'Por materiales',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Albañilería');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('40');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await page.getByRole('button',{name:'Distribuir pedido',exact:true}).click();await page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true}).uncheck();await page.getByRole('combobox',{name:'Frecuencia de pago',exact:true}).selectOption('weekly');await expect(page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true})).not.toBeChecked();await page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true}).check();await page.getByRole('button',{name:'Confirmar adjudicación',exact:true}).click();await expect(page.getByRole('heading',{name:'Subcontratos adjudicados',exact:true})).toBeVisible();await page.getByRole('button',{name:'Certificar avances / pagos',exact:true}).click();await page.getByRole('button',{name:'Modificar avances del contratista',exact:true}).click();await expect(page.getByRole('dialog',{name:'Modificar avances',exact:true})).toContainText('Contratista');const draft=await page.evaluate(()=>window.__calls.filter(c=>c.command==='open_certificate_draft').at(-1).args);expect(draft.contractId).toBeTruthy();await page.setViewportSize({width:1600,height:1000});await page.screenshot({path:test.info().outputPath('cpobras-subcontracts.png'),fullPage:true});
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Subcontrataciones',exact:true}).click();await expect(page.getByRole('button',{name:'Por materiales',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Albañilería');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('40');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await page.getByRole('button',{name:'Distribuir pedido',exact:true}).click();await page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true}).uncheck();await page.getByRole('combobox',{name:'Frecuencia de pago',exact:true}).selectOption('weekly');await expect(page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true})).not.toBeChecked();await page.getByLabel('Aporta ejecución física (desmarcar apoyos, alquileres y servicios)',{exact:true}).check();await page.getByRole('button',{name:'Confirmar adjudicación',exact:true}).click();await expect(page.getByRole('heading',{name:'Subcontratos adjudicados',exact:true})).toBeVisible();await page.getByRole('button',{name:'Certificar avances / pagos',exact:true}).click();await page.getByRole('button',{name:'Modificar avances del contratista',exact:true}).click();await expect(page.getByRole('dialog',{name:'Modificar avances',exact:true})).toContainText('Contratista');const draft=await page.evaluate(()=>window.__calls.filter(c=>c.command==='open_certificate_draft').at(-1).args);expect(draft.contractId).toBeTruthy();await page.setViewportSize({width:1600,height:1000});await page.screenshot({path:test.info().outputPath('cpobras-subcontracts.png'),fullPage:true});
 });
 
 test('requests can be edited from the list and saved supplier prices survive edits',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón editable');await page.locator('[data-request-source] input[type=checkbox]').check();await page.locator('[data-request-source] input[type=number]').fill('4');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('25');await expect(page.locator('[data-quote-save-state]')).toHaveText('Cambios sin guardar');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await expect(page.locator('[data-quote-save-state]')).toHaveText('Precios guardados');await page.getByRole('button',{name:'Editar solicitud Corralón editable',exact:true}).click();await expect(page.getByRole('dialog',{name:'Solicitud de cotización',exact:true})).toContainText('Editar solicitud');await expect(page.getByRole('combobox',{name:'Moneda',exact:true})).toBeDisabled();await page.locator('[data-request-source] input[type=number]').fill('6');await page.getByRole('button',{name:'Guardar cambios',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveValue('25');await expect(page.locator('[data-quote-total]')).toContainText('150,00');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Corralón editable');await page.locator('[data-request-source] input[type=checkbox]').check();await page.locator('[data-request-source] input[type=number]').fill('4');await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('25');await expect(page.locator('[data-quote-save-state]')).toHaveText('Cambios sin guardar');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await expect(page.locator('[data-quote-save-state]')).toHaveText('Precios guardados');await page.getByRole('button',{name:'Editar solicitud Corralón editable',exact:true}).click();await expect(page.getByRole('dialog',{name:'Solicitud de cotización',exact:true})).toContainText('Editar solicitud');await expect(page.getByRole('combobox',{name:'Moneda',exact:true})).toBeDisabled();await page.locator('[data-request-source] input[type=number]').fill('6');await page.getByRole('button',{name:'Guardar cambios',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveValue('25');await expect(page.locator('[data-quote-total]')).toContainText('150,00');
  await page.locator('[data-action=ops-rfq-provider-menu]').first().click();page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Quitar proveedor',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveCount(0);await page.getByRole('button',{name:'Libro de obra',exact:true}).click();await page.getByRole('button',{name:'Materiales y Acopio',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveCount(0);await addQuoteSupplier(page,'supplier-1');await expect(page.locator('[data-quote-cell]')).toHaveValue('25');
 });
 test('valid supplier prices autosave on navigation and persist between management and planning',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Precios');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Precios');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');
  await page.locator('[data-quote-cell]').fill('123');await page.getByRole('button',{name:'Libro de obra',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Libro de obra',exact:true})).toBeVisible();
  await expect(page.getByRole('dialog',{name:'Precios sin guardar',exact:true})).toHaveCount(0);
@@ -992,11 +1331,11 @@ test('valid supplier prices autosave on navigation and persist between managemen
 });
 
 test('a failed save in the navigation dialog keeps prices and prevents leaving',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Validar precios');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('-1');await page.getByRole('button',{name:'Libro de obra',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Precios sin guardar',exact:true});await dialog.getByRole('button',{name:'Guardar y continuar',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('Ingresá precios unitarios positivos');await expect(page.getByRole('heading',{name:'Libro de obra',exact:true})).toHaveCount(0);await dialog.getByRole('button',{name:'Cancelar',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveValue('-1');await page.locator('[data-quote-cell]').fill('10');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await expect(page.locator('[data-quote-save-state]')).toHaveText('Precios guardados');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Validar precios');await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();await addQuoteSupplier(page,'supplier-1');await page.locator('[data-quote-cell]').fill('-1');await page.getByRole('button',{name:'Libro de obra',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Precios sin guardar',exact:true});await dialog.getByRole('button',{name:'Guardar y continuar',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('Ingresá precios unitarios positivos');await expect(page.getByRole('heading',{name:'Libro de obra',exact:true})).toHaveCount(0);await dialog.getByRole('button',{name:'Cancelar',exact:true}).click();await expect(page.locator('[data-quote-cell]')).toHaveValue('-1');await page.locator('[data-quote-cell]').fill('10');await page.getByRole('button',{name:'Guardar precios',exact:true}).click();await expect(page.locator('[data-quote-save-state]')).toHaveText('Precios guardados');
 });
 
 test('PERT eraser stages dependency and node removal, cancel restores, done saves clean references',async({page})=>{
- await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Planificación',exact:true}).click();
  await page.getByRole('button',{name:'Añadir',exact:true}).first().click();await page.getByRole('button',{name:'Añadir',exact:true}).first().click();await page.getByRole('button',{name:'Organizar nodos',exact:true}).click();
  const nodes=page.locator('.pert-node');const ids=await nodes.evaluateAll(rows=>rows.map(r=>r.dataset.pertNode));
@@ -1015,6 +1354,7 @@ test('PERT eraser stages dependency and node removal, cancel restores, done save
 });
 test('mini map zoom follows the wheel and PERT inserts nodes in its visible center',async({page})=>{
  await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
+ await page.getByRole('button',{name:'Proyecto',exact:true}).click();
  const map=page.locator('[data-work-map]');const oldTile=await map.locator('.map-tile').first().getAttribute('src');
  await map.hover();await page.mouse.wheel(0,-100);await expect(map.locator('.map-tile').first()).not.toHaveAttribute('src',oldTile);
  await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Planificación',exact:true}).click();
@@ -1026,7 +1366,7 @@ test('mini map zoom follows the wheel and PERT inserts nodes in its visible cent
 });
 
 test('supplier movement dialogs are compact, submit inline edits and attach receipt and payment proofs',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.evaluate(()=>{window.__supplierOrders=[{document:{id:'order',kind:'purchase_order',number:'PED-0099',partner_id:'supplier-1',currency:'ARS',amount:'1000',estimate_id:'estimate-1',due_date:'2026-11-20',lines:[{resource_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100'}]},lines:[{source_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100',received:'0',remaining:'10',vendor_stock:'0',requested:'0'}],paid:'0',cash_paid:'0',pending_payment:'1000',payment_state:'Pendiente',delivery_state:'Solicitado',editable:true,revision:0,supplier_credit:'0',files:[]}];});
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Editar pedido',exact:true}).click();
@@ -1046,12 +1386,12 @@ test('supplier movement dialogs are compact, submit inline edits and attach rece
 });
 
 test('pending batch: closed calendar, return navigation and live certificate footer',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
- const nav=page.getByRole('navigation',{name:'Navegación principal'});const labels=await nav.getByRole('button').allTextContents();expect(labels.slice(0,2)).toEqual(['← Inicio','← Volver al proyecto']);
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
+ const nav=page.getByRole('navigation',{name:'Navegación principal'});const labels=await nav.getByRole('button').allTextContents();expect(labels.slice(0,2)).toEqual(['← Inicio','Proyecto']);
  await page.getByRole('button',{name:'Planificación',exact:true}).click();await page.getByRole('tab',{name:'Gantt',exact:true}).click();
  const calendar=page.locator('.planning-calendar');await calendar.locator('summary').first().click();await page.getByRole('button',{name:'Guardar calendario',exact:true}).click();await calendar.locator('summary').first().click();
  await page.getByRole('button',{name:'Marcar cortes de certificación',exact:true}).click();await expect(calendar).not.toHaveAttribute('open','');await page.locator('[data-action=plan-finance-mark]').click();await expect(calendar).not.toHaveAttribute('open','');
- await page.getByRole('button',{name:'← Volver al proyecto',exact:true}).click();await expect(page.getByRole('button',{name:'Ir al presupuesto: Presupuesto inicial',exact:true})).toBeVisible();await page.getByRole('button',{name:'Ir al presupuesto: Presupuesto inicial',exact:true}).click();
+ await page.getByRole('button',{name:'Proyecto',exact:true}).click();await expect(page.getByRole('button',{name:'Ir al presupuesto: Presupuesto inicial',exact:true})).toBeVisible();await page.getByRole('button',{name:'Ir al presupuesto: Presupuesto inicial',exact:true}).click();
  await expect(page.getByLabel('Estado del presupuesto',{exact:true})).toHaveValue('issued');
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Modificar avances',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'Modificar avances',exact:true});await editor.getByLabel('Avance acumulado Hormigón',{exact:true}).fill('50');await expect(editor.locator('[data-certificate-totals]')).toContainText('100,00');
@@ -1062,7 +1402,7 @@ test('pending batch: closed calendar, return navigation and live certificate foo
 });
 
 test('certificate regression: reopening recalculates saved percentages, measurements have columns and signed zero exports',async({page})=>{
- await bridge(page,{issued:true,signedZeroAdvance:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{issued:true,signedZeroAdvance:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();await page.getByRole('button',{name:'Certificaciones',exact:true}).click();await page.getByRole('button',{name:'Modificar avances',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'Modificar avances',exact:true});await editor.getByLabel('Avance acumulado Hormigón',{exact:true}).fill('50');await editor.getByLabel('Avance acumulado Hormigón',{exact:true}).blur();await editor.getByRole('button',{name:'Cerrar',exact:true}).click();
  await page.evaluate(()=>{const d=window.__certDrafts[0];d.operation.lines=[];d.operation.calculated={};d.operation.amount='0';});
@@ -1077,7 +1417,7 @@ test('certificate regression: reopening recalculates saved percentages, measurem
 });
 
 test('procurement layout: compact unit and quantity columns preserve supplier space and item prices',async({page})=>{
- await page.setViewportSize({width:1600,height:1000});await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await page.setViewportSize({width:1600,height:1000});await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.evaluate(()=>{
   window.__quotationRequests=[{id:'request-layout',project_id:'10000000-0000-4000-8000-000000000001',estimate_id:null,kind:'material',title:'Corralón',number:'SOL-0001',date:'2026-11-10',currency:'ARS',scope:'Materiales',delivery:'',payment:'',validity:'',taxes:'Sin IVA',items:[{id:'item-layout',source_id:'resource-1',description:'Acero',unit:'kg',quantity:'20'}]}];
   window.__responses=Array.from({length:4},(_,i)=>({id:'response-'+i,request_id:'request-layout',supplier_id:i===0?'supplier-1':'supplier-'+(i+1),revision:1,reference:'',terms:'',prices:[{row_id:'item-layout',unit_price:'50',notes:''}]}));
@@ -1089,7 +1429,7 @@ test('procurement layout: compact unit and quantity columns preserve supplier sp
 });
 
 test('delivery requests enforce exact available stock and offer Todo',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.evaluate(()=>{window.__supplierOrders=[{document:{id:'order',kind:'purchase_order',number:'PED-0099',partner_id:'supplier-1',currency:'ARS',amount:'1000',estimate_id:'estimate-1',due_date:'2026-11-20',lines:[{resource_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100'}]},lines:[{source_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100',received:'0',remaining:'10',vendor_stock:'2.50000001',requested:'0.10000001'}],paid:'0',cash_paid:'0',pending_payment:'1000',payment_state:'Pendiente',delivery_state:'Solicitado',editable:true,revision:0,supplier_credit:'0',files:[]}];});
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Solicitar entrega',exact:true}).click();
@@ -1107,7 +1447,7 @@ test('delivery requests enforce exact available stock and offer Todo',async({pag
 });
 
 test('paid orders open compact read-only details',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.evaluate(()=>{window.__supplierOrders=[{document:{id:'order',kind:'purchase_order',number:'PED-0099',partner_id:'supplier-1',currency:'ARS',amount:'1000',estimate_id:'estimate-1',due_date:'2026-11-20',lines:[{resource_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100'}]},lines:[{source_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100',received:'0',remaining:'10',vendor_stock:'0',requested:'0'}],paid:'0',cash_paid:'0',pending_payment:'1000',payment_state:'Pendiente',delivery_state:'Solicitado',editable:false,revision:0,supplier_credit:'0',files:[]}];});
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Ver pedido',exact:true}).click();
@@ -1121,7 +1461,7 @@ test('paid orders open compact read-only details',async({page})=>{
 });
 
 test('delivery quantities update immediately and direct receipt reduces later request capacity',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.evaluate(()=>{window.__supplierOrders=[{document:{id:'order',kind:'purchase_order',number:'PED-0099',partner_id:'supplier-1',currency:'ARS',amount:'1000',estimate_id:'estimate-1',due_date:'2026-11-20',lines:[{resource_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100'}]},lines:[{source_id:'resource-1',description:'Acero',quantity:'10',unit_price:'100',received:'0',remaining:'10',vendor_stock:'10',requested:'0'}],paid:'0',cash_paid:'0',pending_payment:'1000',payment_state:'Pendiente',delivery_state:'Solicitado',editable:true,revision:0,supplier_credit:'0',files:[]}];});
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  const details=page.locator('[data-order-details="order"]');
@@ -1155,7 +1495,6 @@ test('delivery quantities update immediately and direct receipt reduces later re
 test('certificate accumulated quantity and percentage sync both ways and survive saving',async({page})=>{
  await bridge(page,{issued:true});
  await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
- await page.locator('[data-action=manage-dashboard-budget]').first().click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Certificaciones',exact:true}).click();
  await page.getByRole('button',{name:'Modificar avances',exact:true}).click();
@@ -1181,7 +1520,6 @@ test('certificate accumulated quantity and percentage sync both ways and survive
 test('certificate shows two decimal places without changing exact accumulated quantity',async({page})=>{
  await bridge(page,{issued:true,lineQuantity:'3'});
  await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
- await page.locator('[data-action=manage-dashboard-budget]').first().click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Certificaciones',exact:true}).click();
  await page.getByRole('button',{name:'Modificar avances',exact:true}).click();
@@ -1206,7 +1544,6 @@ test('subcontract certificate popup keeps margins and actions within its scrolla
  const certificate={id:'sub-layout',kind:'subcertificate',number:'SUB-0001',reference_id:contract.id,estimate_id:'estimate-1',amount:'100',currency:'ARS',period_start:'2026-11-01',period_end:'2026-11-09'};
  await bridge(page,{issued:true,operations:[contract,certificate]});
  await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
- await page.locator('[data-action=manage-dashboard-budget]').first().click();
  await page.evaluate(contract=>{window.__supplierOrders=[{document:contract,lines:[],paid:'0',pending_payment:'200',payment_state:'Pendiente',delivery_state:'Parcial',editable:false,revision:0,files:[]}];},contract);
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'Subcontrataciones',exact:true}).click();
@@ -1272,7 +1609,7 @@ test('resource library blocks invalid and duplicate Excel rows before saving',as
 
 
 test('deleting the last takeoff refreshes the badge and restores the manual quantity',async({page})=>{
- await bridge(page,{restorableTakeoff:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{restorableTakeoff:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  const line=page.locator('.line-row').filter({hasText:'Hormigón'});
  await expect(line.locator('.metrado-tag')).toBeVisible();
  await expect(page.getByRole('button',{name:'Duplicar',exact:true})).toHaveCount(0);
@@ -1287,7 +1624,7 @@ test('deleting the last takeoff refreshes the badge and restores the manual quan
 });
 
 test('budget resource tab lists only used resources and ACU owns the resource picker',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('tab',{name:'Insumos',exact:true}).click();
  await expect(page.getByRole('button',{name:'Asignar',exact:true})).toHaveCount(0);
  await expect(page.getByText('Todavía no hay insumos en este presupuesto.',{exact:false})).toBeVisible();
@@ -1309,7 +1646,7 @@ async function addQuoteSupplier(page,id) {
 }
 
 test('supplier cost analysis card groups columns and adds providers from searchable header picker',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Gestión de obra',exact:true}).click();
  await page.getByRole('button',{name:'+ Nueva',exact:true}).click();await page.getByLabel('Nombre de la solicitud',{exact:true}).fill('Comparativa compacta');
  await page.locator('[data-request-source] input[type=checkbox]').check();await page.getByRole('button',{name:'Guardar solicitud',exact:true}).click();
@@ -1370,7 +1707,6 @@ test('opening a database displays native errors inside the app without browser a
 async function openCompositionBudget(page,options={}){
  await bridge(page,{composition:true,twoLines:true,...options});
  await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
- await page.locator('[data-action=manage-dashboard-budget]').first().click();
 }
 test('budget resource totals include every line and group headings show their composition subtotals',async({page})=>{
  await openCompositionBudget(page);
@@ -1455,7 +1791,7 @@ test('clearing a selected unit keeps its accessible label and allows selecting a
 });
 
 test('export center creates an editable full workbook and keeps bulk editing collapsed',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Herramientas / exportar',exact:true}).click();
  await expect(page.locator('#budget-bulk-form')).not.toBeVisible();
  const form=page.locator('#budget-export-form');
@@ -1471,7 +1807,7 @@ test('export center creates an editable full workbook and keeps bulk editing col
 });
 
 test('client exports support all three layouts, preserve the draft and omit private data',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  await page.getByRole('button',{name:'Herramientas / exportar',exact:true}).click();
  const form=page.locator('#budget-export-form');
  await form.getByRole('combobox',{name:'Presentación',exact:true}).selectOption('client');
@@ -1579,8 +1915,56 @@ test('reminder actions stay compact and horizontal, reveal on hover or keyboard 
  try{const touch=await context.newPage();await bridge(touch,{reminders:[reminder]});const actions=touch.locator('.reminder-actions');await expect(actions).toHaveCSS('opacity','1');await actions.getByRole('button',{name:'Resolver recordatorio Cotizar ampliación',exact:true}).tap();await expect(touch.locator('[data-reminder-id]')).toContainText('Resuelto');}finally{await context.close();}
 });
 
+test('selecting a budget section shows its cost breakdown and resources including subsections', async ({ page }) => {
+  await bridge(page, { sectionSummary: true });
+  await page.getByRole('button', { name: 'Abrir ›', exact: true }).click();
+
+  const sectionTitle = title => page.locator('.budget-section-title').filter({ hasText: title });
+  const summary = page.getByRole('region', { name: 'Desglose del rubro' });
+  const category = kind => summary.locator(`.section-cost-row[data-kind="${kind}"]`);
+  const supplies = summary.getByRole('table', { name: 'Insumos del rubro' });
+  const steel = supplies.getByRole('row', { name: /Acero/ });
+
+  await sectionTitle('Preliminares').click();
+  await expect(summary.getByRole('heading', { name: /Preliminares/ })).toBeVisible();
+  for (const [kind, amount, share] of [
+    ['material', '140,00', '35'],
+    ['labor', '40,00', '10'],
+    ['subcontract', '50,00', '12,5'],
+    ['equipment', '30,00', '7,5'],
+    ['unallocated', '140,00', '35'],
+  ]) {
+    await expect(category(kind)).toContainText(`ARS ${amount}`);
+    await expect(category(kind)).toContainText(new RegExp(`\\b${share}\\s*%`));
+  }
+  await expect(steel.getByRole('cell', { name: '7', exact: true })).toBeVisible();
+  await expect(steel.getByRole('cell', { name: 'kg', exact: true })).toBeVisible();
+  await expect(supplies.getByRole('row', { name: /Arena/ })).toHaveCount(0);
+
+  await sectionTitle('Zapatas').click();
+  await expect(summary.getByRole('heading', { name: /Zapatas/ })).toBeVisible();
+  await expect(category('material')).toContainText('ARS 60,00');
+  await expect(category('material')).toContainText(/\b30\s*%/);
+  await expect(steel.getByRole('cell', { name: '3', exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Insumos', exact: true }).click();
+  await expect(summary).toHaveCount(0);
+  await expect(page.locator('.detail-content').getByRole('row', { name: /Arena/ })).toBeVisible();
+  await page.getByRole('tab', { name: 'Desglose', exact: true }).click();
+  await expect(summary.getByRole('heading', { name: /Zapatas/ })).toBeVisible();
+
+  await sectionTitle('Cubierta').click();
+  await expect(summary.getByRole('heading', { name: /Cubierta/ })).toBeVisible();
+  await expect(summary).toContainText('0,00');
+  await expect(steel).toHaveCount(0);
+
+  await page.locator('.line-row').getByText('Hormigón', { exact: false }).click();
+  await expect(summary).toHaveCount(0);
+  await expect(page.locator('.detail-content').getByText('Insumos de esta partida')).toBeVisible();
+});
+
 test('section dragging moves whole blocks, renumbers items and supports keyboard and end placement',async({page})=>{
- await bridge(page,{twoLines:true,sectionDrag:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true,sectionDrag:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  const section=title=>page.locator('.section-row[data-id]').filter({has:page.locator('.budget-section-title').filter({hasText:title})});
  const sectionTitles=page.locator('.section-row[data-id] .budget-section-title');
  const first=section('Preliminares'),cover=section('Cubierta');
@@ -1597,12 +1981,12 @@ test('section dragging moves whole blocks, renumbers items and supports keyboard
 });
 
 test('issued section drag handles are disabled',async({page})=>{
- await bridge(page,{twoLines:true,sectionDrag:true,issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true,sectionDrag:true,issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  for(const handle of await page.locator('.section-drag-handle').all()){await expect(handle).toBeDisabled();await expect(handle).toHaveAttribute('draggable','false');}
 });
 
 test('ACU bulbs exclude only the charged cost, show gray rows and a red warning while supply totals stay complete',async({page})=>{
- await bridge(page,{twoLines:true,composition:true,inclusion:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page,{twoLines:true,composition:true,inclusion:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();
  const group=page.locator('.group-row').filter({hasText:'MATERIALES'}),bulb=group.locator('.inclusion-bulb');await page.locator('.brand').hover();await expect(bulb).toHaveCSS('opacity','0');await group.hover();await expect(bulb).toHaveCSS('opacity','1');await page.locator('.brand').hover();await bulb.focus();await expect(bulb).toHaveCSS('opacity','1');
  const line=page.locator('.line-row').filter({hasText:'Hormigón'}),other=page.locator('.line-row').filter({hasText:'Revoque'});
  const acero=page.locator('.line-resource-row').filter({hasText:'Acero'});await acero.hover();await acero.getByRole('button',{name:'Excluir Acero del costo',exact:true}).click();
@@ -1616,11 +2000,11 @@ test('ACU bulbs exclude only the charged cost, show gray rows and a red warning 
 });
 
 test('home options contain database and about, while work views hide file controls',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Opciones',exact:true}).click();await expect(page.getByRole('heading',{name:'Acerca de…',exact:true})).toBeVisible();await expect(page.locator('.options-page .project-card').filter({has:page.getByRole('heading',{name:'Acerca de…',exact:true})})).toContainText('Autor Gianluca Fiore');await page.getByRole('button',{name:'Volver a Inicio',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await expect(page.getByRole('button',{name:'Opciones',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Abrir base de datos…',exact:true})).toHaveCount(0);await page.locator('[data-action=manage-dashboard-budget]').first().click();await expect(page.locator('.database-menu')).toHaveCount(0);
+ await bridge(page);await page.getByRole('button',{name:'Opciones',exact:true}).click();await expect(page.getByRole('heading',{name:'Acerca de…',exact:true})).toBeVisible();await expect(page.locator('.options-page .project-card').filter({has:page.getByRole('heading',{name:'Acerca de…',exact:true})})).toContainText('Autor Gianluca Fiore');await page.getByRole('button',{name:'Volver a Inicio',exact:true}).click();await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await expect(page.getByRole('button',{name:'Opciones',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Abrir base de datos…',exact:true})).toHaveCount(0);await page.getByRole('navigation',{name:'Navegación principal'}).getByRole('button',{name:'Proyecto',exact:true}).click();await expect(page.locator('.database-menu')).toHaveCount(0);
 });
 
 test('ACU insertion previews selected resources, rejects empty recipes and starts quantity at zero',async({page})=>{
- await bridge(page,{acuPicker:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.locator('[data-action=modal-from-acu]').click();const dialog=page.getByRole('dialog',{name:'Insertar partida desde ACU',exact:true});await expect(dialog.locator('tbody')).toContainText('Acero');await expect(dialog.locator('tbody')).toContainText('350,00');await page.screenshot({path:test.info().outputPath('acu-picker.png'),fullPage:true});await expect(dialog.getByLabel('Cantidad',{exact:true})).toHaveCount(0);await dialog.locator('[data-id=empty-acu]').click();await expect(dialog.getByRole('button',{name:'Agregar',exact:true})).toBeDisabled();await dialog.getByRole('searchbox',{name:'Buscar ACU',exact:true}).fill('estructura');await expect(dialog.locator('[data-id=empty-acu]')).toBeHidden();await dialog.locator('[data-id=library-acu]').click();await expect(dialog.getByRole('button',{name:'Agregar',exact:true})).toBeEnabled();await dialog.getByRole('button',{name:'Agregar',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.find(c=>c.command==='add_line_from_analysis')?.args)).toMatchObject({analysisId:'library-acu',quantity:'0'});
+ await bridge(page,{acuPicker:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=modal-from-acu]').click();const dialog=page.getByRole('dialog',{name:'Insertar partida desde ACU',exact:true});await expect(dialog.locator('tbody')).toContainText('Acero');await expect(dialog.locator('tbody')).toContainText('350,00');await page.screenshot({path:test.info().outputPath('acu-picker.png'),fullPage:true});await expect(dialog.getByLabel('Cantidad',{exact:true})).toHaveCount(0);await dialog.locator('[data-id=empty-acu]').click();await expect(dialog.getByRole('button',{name:'Agregar',exact:true})).toBeDisabled();await dialog.getByRole('searchbox',{name:'Buscar ACU',exact:true}).fill('estructura');await expect(dialog.locator('[data-id=empty-acu]')).toBeHidden();await dialog.locator('[data-id=library-acu]').click();await expect(dialog.getByRole('button',{name:'Agregar',exact:true})).toBeEnabled();await dialog.getByRole('button',{name:'Agregar',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__calls.find(c=>c.command==='add_line_from_analysis')?.args)).toMatchObject({analysisId:'library-acu',quantity:'0'});
 });
 
 test('home cash cards register an expense against a searchable grouped budget and refresh the actual ledger',async({page})=>{
@@ -1648,7 +2032,6 @@ test('direct costs keep totals in view while the table scrolls', async ({page}) 
   await page.setViewportSize({width: 1440, height: 700});
   await bridge(page, {directCostCount: 20});
   await page.getByRole('button', {name: 'Abrir ›', exact: true}).first().click();
-  await page.locator('[data-action=manage-dashboard-budget]').first().click();
   await page.getByRole('tab', {name: 'Gastos Directos', exact: true}).click();
 
   const table = page.locator('.direct-costs-panel > .table-scroll');
@@ -1663,7 +2046,7 @@ test('direct costs keep totals in view while the table scrolls', async ({page}) 
 });
 
 test('budget direct costs share one enabled price concept and autosave months without creating a line',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'Gastos Directos',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).first().click();await page.getByRole('tab',{name:'Gastos Directos',exact:true}).click();
  await expect(page.getByRole('tablist',{name:'Partida seleccionada',exact:true})).toBeVisible();await expect(page.getByRole('tablist',{name:'Presupuesto',exact:true})).toBeVisible();await page.getByRole('button',{name:'＋ Agregar insumo',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Agregar insumo a Gastos Directos',exact:true});await dialog.getByRole('combobox',{name:'Buscar insumo 1',exact:true}).fill('acero');await page.getByRole('option',{name:'MAT-1 · Acero (kg)',exact:true}).click();await dialog.getByLabel('Cantidad',{exact:true}).fill('2');await dialog.getByRole('combobox',{name:'Periodicidad',exact:true}).selectOption('monthly');await dialog.getByLabel('Usar meses distintos',{exact:true}).check();await dialog.getByLabel('Meses propios',{exact:true}).fill('3');await dialog.getByRole('button',{name:'Guardar',exact:true}).click();await expect(dialog).toHaveCount(0);
  await expect(page.locator('.direct-costs-panel')).toContainText('600,00');await page.getByRole('spinbutton',{name:'Meses propios Acero',exact:true}).fill('2');await expect(page.locator('[data-price-save-status]').first()).toContainText('Guardado automáticamente');
@@ -1672,21 +2055,21 @@ test('budget direct costs share one enabled price concept and autosave months wi
 });
 
 test('price determination saves numeric edits automatically and keeps values when reopened',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true}).fill('123.45');
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true}).fill('123.45');
  await expect.poll(()=>page.evaluate(()=>window.__calls.filter(c=>c.command==='save_price_definition').at(-1)?.args.definition.rows.find(r=>r.role==='overhead')?.amount)).toBe('123.45');await expect(page.locator('.price-status')).toContainText('Guardado automáticamente');await page.getByRole('button',{name:'← Presupuesto',exact:true}).click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await expect(page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true})).toHaveValue('123.45');
 });
 
 test('an interrupted price edit recovers its local draft after restarting the page',async({page})=>{
- await bridge(page);const open=async()=>{await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();};
+ await bridge(page);const open=async()=>{await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();};
  await open();await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true}).fill('987.65');await page.reload();await open();await expect(page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true})).toHaveValue('987.65');await expect(page.locator('.price-status')).toContainText('Guardado automáticamente');
 });
 
 test('autosave failures remain visible, preserve edited amounts and block navigation until resolved',async({page})=>{
- await bridge(page,{priceSaveFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true}).fill('333');await expect(page.locator('.price-status')).toContainText('Error al guardar');await expect(page.locator('[data-price-error-message]')).toContainText('Disco no disponible');await page.getByRole('button',{name:'← Presupuesto',exact:true}).click();await expect(page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true})).toHaveValue('333');expect(await page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith('cpobras.price-draft.v1:')))).toBe(true);
+ await bridge(page,{priceSaveFails:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Determinación de precio',exact:true}).click();await page.getByRole('button',{name:'Monto manual',exact:true}).click();await page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true}).fill('333');await expect(page.locator('.price-status')).toContainText('Error al guardar');await expect(page.locator('[data-price-error-message]')).toContainText('Disco no disponible');await page.getByRole('button',{name:'← Presupuesto',exact:true}).click();await expect(page.getByRole('spinbutton',{name:'Monto manual del concepto',exact:true})).toHaveValue('333');expect(await page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith('cpobras.price-draft.v1:')))).toBe(true);
 });
 
 test('memory editor formats and autosaves an introduction alongside the quotation',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();
  await page.getByRole('tab',{name:'Memoria descriptiva',exact:true}).click();
  const editor=page.locator('[data-memory-editor]'),text=editor.getByRole('textbox',{name:'Memoria descriptiva',exact:true});
  await text.fill('Propuesta de obra\n\nAlcance y condiciones.');
@@ -1713,21 +2096,21 @@ test('memory editor formats and autosaves an introduction alongside the quotatio
 });
 
 test('issued budget memory keeps formatting controls read-only',async({page})=>{
- await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'Memoria descriptiva',exact:true}).click();
+ await bridge(page,{issued:true});await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'Memoria descriptiva',exact:true}).click();
  const editor=page.locator('[data-memory-editor]');await expect(editor.locator('textarea')).toHaveAttribute('readonly','');await expect(editor.getByRole('button',{name:'Negrita (Ctrl+B)',exact:true})).toBeDisabled();
  await editor.getByRole('button',{name:'Vista previa',exact:true}).click();await expect(editor.getByRole('region',{name:'Vista previa de la memoria descriptiva',exact:true})).toBeVisible();
  expect(await page.evaluate(()=>window.__calls.filter(c=>c.command==='save_budget_presentation').length)).toBe(0);
 });
 
 test('memory formatting combines emphasis and handles a list at the first empty line',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('tab',{name:'Memoria descriptiva',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('tab',{name:'Memoria descriptiva',exact:true}).click();
  const editor=page.locator('[data-memory-editor]'),text=editor.locator('textarea');await text.fill('\nAlcance');await text.evaluate(el=>el.setSelectionRange(0,0));await editor.getByRole('button',{name:'Lista con viñetas',exact:true}).click();await expect(text).toHaveValue('- Texto\nAlcance');
  await text.fill('Oferta');await text.evaluate(el=>{el.focus();el.setSelectionRange(0,el.value.length);});await editor.getByRole('button',{name:'Negrita (Ctrl+B)',exact:true}).click();await expect(text).toHaveValue('**Oferta**');
  await page.keyboard.press('Control+i');await expect(text).toHaveValue('***Oferta***');await page.keyboard.press('Control+i');await expect(text).toHaveValue('**Oferta**');await page.keyboard.press('Control+b');await expect(text).toHaveValue('Oferta');
 });
 
 test('client printing defaults to memory and quotation and remembers a later explicit choice',async({page})=>{
- await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.locator('[data-action=manage-dashboard-budget]').first().click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();
+ await bridge(page);await page.getByRole('button',{name:'Abrir ›',exact:true}).click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();
  const layout=page.getByRole('combobox',{name:'Contenido para el cliente',exact:true});await expect(layout).toHaveValue('memory_sheet_price');await layout.selectOption('sheet_price');
  await page.getByRole('button',{name:'Volver al presupuesto',exact:true}).click();await page.getByRole('button',{name:'Imprimir presupuesto',exact:true}).click();await expect(layout).toHaveValue('sheet_price');
  await page.getByRole('button',{name:'Volver al presupuesto',exact:true}).click();await page.getByRole('button',{name:'Herramientas / exportar',exact:true}).click();await page.getByRole('combobox',{name:'Presentación',exact:true}).selectOption('client');await expect(layout).toHaveValue('memory_sheet_price');
@@ -1762,7 +2145,6 @@ test("operational views follow the selected language and keep project data uncha
   await expect(page.locator(".home-cash-card h2")).toHaveText(["Recent expenses", "Recent income"]);
   await expect(page.getByText("Obra de prueba",{exact:true}).first()).toBeVisible();
   await page.getByRole("button", {name:"Open ›",exact:true}).first().click();
-  await page.locator("[data-action=manage-dashboard-budget]").first().click();
   await expect(page.locator(".budget-grid th").last()).toHaveText("AMOUNT");
   await page.getByRole("tab", {name:"Quantity takeoffs",exact:true}).click();
   await expect(page.getByText("Factor × Length × Width × Height",{exact:true})).toBeVisible();
@@ -1806,6 +2188,7 @@ for (const [locale, projectHeading, estimateHeading, tabs, warning, requestHeadi
     await bridge(page, {financialReport: {alerts: ["El presupuesto de referencia aún es un borrador"]}});
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
     await page.locator('[data-action="open-project"]').first().click();
+    await page.locator('[data-action="open-management"]').click();
     await expect(page.getByRole("heading", {name: projectHeading, exact: true})).toBeVisible();
     await expect(page.getByRole("heading", {name: estimateHeading, exact: true})).toBeVisible();
     await expect(page.getByText("Presupuesto inicial", {exact: true}).first()).toBeVisible();
@@ -1840,7 +2223,6 @@ test("contextual AI expands the memory, creates items with catalog pricing and l
   await dialog.getByRole("button", {name:"Cerrar",exact:true}).click();
   await page.getByRole("button", {name:"Volver a Inicio",exact:true}).click();
   await page.getByRole("button", {name:"Abrir ›",exact:true}).click();
-  await page.locator("[data-action=manage-dashboard-budget]").first().click();
 
   await page.getByRole("tab", {name:"Memoria descriptiva",exact:true}).click();
   const memory = page.locator("[name=budget-memory]");

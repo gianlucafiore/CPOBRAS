@@ -20,13 +20,13 @@ import { createPrintProfile } from "./components/print-profile.js";
 import {createBudgetPresentation} from "./services/budget-presentation.js";
 import {memoryEditorAction,memoryEditorInput,memoryEditorKeydown} from "./components/memory-editor.js";
 import { createBudgetPrinting } from "./components/budget-printing.js";
+import { createBudgetLineExports } from "./components/budget-line-export.js";
 import {syncDailyOutputUnit} from "./components/resource-productivity.js";
 import { createPriceDetermination } from "./components/price-determination.js";
 import { createBudgetPatterns } from "./components/budget-patterns.js";
 import { createUnitPicker } from "./components/unit-picker.js";
 import { createOperationsWorkspace } from "./components/operations.js";
 import { createResourcePicker } from "./components/resource-picker.js";
-import { helpBox } from "./components/help.js";
 import { createBudgetInteractions } from "./controllers/budget-interactions.js";
 import { createBudgetTools } from "./components/budget-tools.js";
 import { createCostingWorkspace } from "./components/costing.js";
@@ -82,6 +82,7 @@ export function createWorkspaceApp({
     currentLine: selectors.currentLine,
     globalInvoke:nativeInvoke,
     render,
+    window,
   });
   const context = {
     invoke,
@@ -134,9 +135,10 @@ export function createWorkspaceApp({
     management,
   });
   const printing = createBudgetPrinting({...context,presentation});
+  const budgetLineExports = createBudgetLineExports(context);
   const homeCash = createHomeCash({...context,invoke:nativeInvoke});
   const reminders = createReminders({...context,invoke:nativeInvoke});
-  const { workspace, listViews, chrome, rightPanel } = createViews({
+  const { workspace, listViews, chrome, detailTabs, detailContent } = createViews({
     ...context,
     modalMarkup,
     costingMarkup: costing.markup,
@@ -145,7 +147,7 @@ export function createWorkspaceApp({
     directCostsMarkup: pricing.directPane,
     memoryMarkup: presentation.markup,
   });
-  const { act, handleSubmit } = createActions(context);
+  const { act, handleSubmit } = createActions({ ...context, refreshProjectProfile: management.refreshProjectProfile });
   const interactions = createBudgetInteractions({ ...context, act });
   const { loadCollections, openEstimate } = service;
   function renderSelection() {
@@ -170,7 +172,10 @@ export function createWorkspaceApp({
           row.dataset.id === state.selectedSectionId,
         ),
       );
-    detail.innerHTML = helpBox(state.panel, true) + rightPanel();
+    const tabs = document.querySelector(".detail-tab-groups");
+    if (tabs) tabs.innerHTML = detailTabs();
+    detail.innerHTML = detailContent();
+    protectRemoteControls(detail.parentElement, state);
   }
   const history = [];
   let historyIndex = -1, restoringHistory = false;
@@ -353,6 +358,7 @@ export function createWorkspaceApp({
     backups: "backups",
     navigate: null,
     "open-project": "management",
+    "open-project-dashboard": "management",
     "manage-dashboard-budget": "workspace",
     "open-workspace": "workspace",
     "open-operations": "operations",
@@ -371,6 +377,7 @@ export function createWorkspaceApp({
   };
   async function protectContext() {
     if (state.busy || state.navigating) return false;
+    if (!(await management.flushProfile())) return false;
     try{await presentation.flush();}catch(error){state.message=String(localizedError(error, state.language));render();return false;}
     if (state.modal && !closeModal()) return false;
     if ((state.view === "price-determination" || (state.view === "workspace" && state.panel === "direct-costs")) && !(await pricing.leave())) return false;
@@ -457,11 +464,12 @@ export function createWorkspaceApp({
   async function route(button) {
     const action = button.dataset.action;
     if (!(action in routeViews)) return false;
+    const openingProject = ["open-project", "open-project-dashboard"].includes(action);
     const destination =
       action === "navigate" ? button.dataset.view : routeViews[action];
     if (
       action !== "go-home" &&
-      action !== "open-project" &&
+      !openingProject &&
       destination === state.view
     )
       return true;
@@ -471,6 +479,7 @@ export function createWorkspaceApp({
         "navigate",
         "open-costing",
         "open-project",
+        "open-project-dashboard",
         "open-portfolio",
         "open-organizations",
         "open-sharing",
@@ -532,9 +541,13 @@ export function createWorkspaceApp({
       else if (action === "open-management") {
         service.clearBudget();
         await management.act(button);
-      } else if (action === "open-project") {
+      } else if (openingProject) {
         await service.openProject(button.dataset.id);
-        await management.act({dataset:{action:"open-management"}});
+        const estimate = action === "open-project"
+          ? service.lastWorkedEstimate() ?? state.estimates[0]
+          : null;
+        if (estimate) await service.openEstimate(estimate.id);
+        else await management.act({dataset:{action:"open-management"}});
       } else if (action === "manage-dashboard-budget") {
         await service.openEstimate(button.dataset.id);
         state.view = "workspace";
@@ -735,6 +748,10 @@ export function createWorkspaceApp({
         return;
       }
       if(!remoteActionAllowed(state,button))return;
+      if (["budget-lines-pdf", "budget-lines-xlsx"].includes(button.dataset.action)) {
+        await budgetLineExports.act(button.dataset.action);
+        return;
+      }
       if (["budget-resources-xlsx", "budget-resources-pdf"].includes(button.dataset.action)) {
         const format = button.dataset.action.endsWith("xlsx") ? "xlsx" : "pdf";
         const includePrices = format === "xlsx" || Boolean(document.querySelector("[data-resources-export-prices]")?.checked);
@@ -777,11 +794,12 @@ export function createWorkspaceApp({
       if(['presentation-use-draft','presentation-use-saved'].includes(button.dataset.action)){
         await presentation.resolve(button.dataset.action==='presentation-use-draft');printing.restore();budgetTools.model.options.memory=presentation.model.data.memory;render();return;
       }
-      if(button.dataset.action==='panel'){
+      if(button.dataset.action==='panel'||button.dataset.action==='select-section'){
+        const panel = button.dataset.action === "select-section" ? "section" : button.dataset.panel;
         await presentation.flush();
-        if(state.panel==='direct-costs'&&button.dataset.panel!=='direct-costs'&&!(await pricing.leave()))return;
-        if(button.dataset.panel==='memory'){await presentation.open();state.panel='memory';render();return;}
-        if(button.dataset.panel==='direct-costs'){await pricing.openDirect();return;}
+        if(state.panel==='direct-costs'&&panel!=='direct-costs'&&!(await pricing.leave()))return;
+        if(panel==='memory'){await presentation.open();state.panel='memory';render();return;}
+        if(panel==='direct-costs'){await pricing.openDirect();return;}
       }
       if (await entityActions.act(button)) return;
       if (await route(button)) return;
@@ -875,6 +893,7 @@ export function createWorkspaceApp({
       [organizations, ["organization-create-form","organization-indirect-form"]],
       [printProfile, ["print-profile-form"]],
       [printing, ["budget-print-form"]],
+      [budgetLineExports, ["budget-lines-pdf-form"]],
       [reminders, ["reminder-form"]],
       [homeCash, ["home-cash-form"]],
       [
@@ -983,6 +1002,8 @@ export function createWorkspaceApp({
     if(evt.target.isConnected && evt.target.matches?.(".planning-calendar")) planning.model.calendarOpen=evt.target.open;
   },true);
   document.addEventListener("change", async (evt) => {
+    if (management.profileInput(evt.target)) return;
+    if (budgetLineExports.change(evt.target)) return;
     if (aiForms.change(evt.target)) return;
     if (appearance.change(evt.target)) return;
     if (evt.target.name === "interface-language") {
@@ -1074,6 +1095,7 @@ export function createWorkspaceApp({
     }
   });
   document.addEventListener("focusout", (evt) => {
+    management.profileFocusout(evt.target);
     operations.focusout(evt.target);
     if(evt.target.closest?.("#budget-print-form") || evt.target.name==="budget-memory" || evt.target.closest?.("#budget-export-form"))
       presentation.flush().catch(()=>{});
@@ -1084,6 +1106,7 @@ export function createWorkspaceApp({
     resourcePicker.focus(evt);
   });
   document.addEventListener("input", (evt) => {
+    if (management.profileInput(evt.target)) return;
     if (aiForms.input(evt.target)) return;
     if (
       evt.target.closest?.(
@@ -1210,7 +1233,7 @@ export function createWorkspaceApp({
   })();
 
   async function flushPending(){
-    try{await presentation.flush();await pricing.flush();if(pricing.hasUnsavedForm()){state.message=uiText("Terminá o cerrá la ventana de edición antes de salir.");render();return false;}return true;}
+    try{if(!(await management.flushProfile()))return false;await presentation.flush();await pricing.flush();if(pricing.hasUnsavedForm()){state.message=uiText("Terminá o cerrá la ventana de edición antes de salir.");render();return false;}return true;}
     catch(error){state.message='No se pudo guardar antes de cerrar: '+String(localizedError(error, state.language));render();return false;}
   }
   return { state, ready, render, flushPending };
