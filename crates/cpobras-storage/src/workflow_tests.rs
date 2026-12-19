@@ -11,7 +11,7 @@ use cpobras_core::{
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
-fn fixture() -> (LocalStore, Project, Estimate, EstimateItem) {
+pub(super) fn fixture() -> (LocalStore, Project, Estimate, EstimateItem) {
     let mut store = LocalStore::in_memory().unwrap();
     let client = Client {
         id: Uuid::new_v4(),
@@ -547,7 +547,7 @@ fn supplier(store: &mut LocalStore) -> Uuid {
         .unwrap();
     id
 }
-fn stock_fixture() -> (
+pub(super) fn stock_fixture() -> (
     LocalStore,
     Project,
     Estimate,

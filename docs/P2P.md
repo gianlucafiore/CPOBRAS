@@ -1,116 +1,107 @@
-# Vinculación P2P de solo lectura
+# Colaboración P2P en CPObras
 
-## Compartir una obra
+Una PC conserva la obra original y coordina las ediciones. Cada invitado abre la
+obra desde su propio CPObras. El propietario puede usar la aplicación normalmente
+mientras los demás trabajan. Alcanza con que la aplicación esté abierta con la
+base correcta y las conexiones activas.
 
-1. Ambos equipos necesitan esta versión de CPOBRAS.
-2. En el equipo propietario, abrí **Inicio → Vinculación P2P**.
-3. Elegí la obra y escribí un nombre para el observador.
-4. Pulsá **Crear invitación**, luego **Copiar invitación** y enviásela por tu
-   medio habitual. CPOBRAS no envía mensajes ni correos automáticamente.
-5. El observador pega el código en **Invitación del propietario** y pulsa
-   **Vincular obra**. Después puede usar **Abrir copia**.
+## Compartir una obra en la oficina
 
-Cada invitación corresponde a una obra y un equipo observador. La primera
-conexión válida la vincula a la identidad criptográfica de ese equipo. Para
-otro equipo, generá otra invitación. Los contactos, obras y organizaciones
-propias del observador no se reemplazan.
+1. Actualizá CPObras en todos los equipos. Mantené el archivo SQLite en el disco
+   local del propietario y abrilo en una sola instancia. Cada invitado usa su
+   propia base. Evitá abrir el mismo archivo desde una carpeta compartida.
+2. En **Inicio → Vinculación P2P**, elegí **Solo red local** en todos los equipos.
+   Es la opción inicial de las instalaciones nuevas. Las configuraciones anteriores
+   conservan el modo Internet hasta que lo cambies.
+3. En la PC propietaria, elegí la obra y escribí un nombre que identifique al
+   invitado. Marcá qué apartados puede consultar y cuáles puede editar. Para una
+   primera prueba alcanzan lectura y edición de **Presupuesto**.
+4. Pulsá **Crear invitación** y **Copiar invitación**. Compartí el código en
+   privado. La primera PC que lo utiliza queda vinculada a esa invitación.
+   Generá un código distinto para cada equipo.
+5. En la otra PC, pegá el código en **Invitación del propietario** y pulsá
+   **Vincular obra**. Abrí la copia desde esa pantalla o desde **Inicio / Obras**.
+   La edición se habilita cuando el propietario confirma la sesión y los permisos.
 
-Las obras vinculadas aparecen también en **Inicio / Obras**, con el distintivo
-**Externa · Solo lectura**, la organización de origen, la identidad del propietario
-y la fecha de la última copia. **Abrir** usa las mismas pestañas que una obra propia.
-La cabecera conserva su estado: **Emitido · Solo lectura** o
-**En elaboración · Solo lectura**. Podés consultar los presupuestos disponibles,
-sin modificar datos locales ni la obra original. **Inicio** vuelve a tus propias obras.
+Crear una invitación o vincular una obra activa las conexiones. Las invitaciones
+anteriores conservan el acceso de lectura. Para habilitar la edición en una ya
+vinculada, entrá en **Permisos** desde la PC propietaria. Usá **Actualizar estado**
+para consultar la actividad reciente de esa instancia. La lista muestra hasta
+50 operaciones guardadas mediante el coordinador y se reinicia al cerrar CPObras.
 
-### Elegir qué puede ver cada observador
+## Trabajar en simultáneo
 
-Al crear una invitación, seleccioná los apartados autorizados: presupuesto,
-determinación de precio, insumos y composiciones, gestión de obra, contabilidad
-y finanzas, planificación y datos de obra. Debe quedar al menos uno seleccionado.
-En una invitación existente, **Permisos** permite cambiar esta selección.
+Si Ana abre una partida, las demás PC ven un candado con su nombre. Pueden
+consultar la última versión guardada y editar otras partidas al mismo tiempo.
+El propietario también respeta el bloqueo. Guardar, cancelar o cerrar el diálogo
+libera la reserva. Un error de validación mantiene la edición abierta para
+corregirla. Los cambios se muestran al confirmarse en la PC propietaria.
 
-El propietario filtra los documentos antes del envío; los apartados excluidos no
-viajan en la copia nueva. Los controles de edición permanecen deshabilitados en
-todas las vistas externas. Las invitaciones anteriores conservan acceso completo
-hasta que el propietario cambie sus permisos. Ambos equipos deben actualizarse.
-Un cambio de permisos se aplica al recibir una copia nueva; no elimina archivos,
-impresiones o copias que el observador haya guardado anteriormente.
-Los textos libres escritos por el propietario no se analizan para censurar su contenido.
-Los datos públicos de la organización siguen identificando el origen de la obra.
+| Apartado | Trabajo disponible para el invitado | Alcance de la reserva |
+| --- | --- | --- |
+| Presupuesto | Partidas en elaboración, cantidades, metrados, rubros y orden | La partida y sus metrados. Las altas, cambios de estructura y operaciones en conjunto reservan el presupuesto. |
+| Insumos y composiciones | Ajustar componentes e insumos de la obra y utilizar ACU compartidos compatibles | El presupuesto, porque un precio puede recalcular varias partidas. |
+| Determinación de precio | Editar la determinación del presupuesto en elaboración | La determinación de ese presupuesto. |
+| Planificación | Editar tareas, relaciones y calendario de obra | El plan completo, que se guarda como una unidad. |
+| Proyecto | Cambiar el nombre y editar los datos físicos de la ficha | La ficha de la obra. |
+| Libro de obra | Editar borradores y confirmar partes | El libro de esa obra. Los observadores reciben solo partes confirmados. |
+| Materiales y Acopio | Registrar pedidos, órdenes, recepciones y movimientos de existencias compatibles dentro de la obra | Reserva breve del apartado al registrar un documento nuevo. |
+| Subcontrataciones | Registrar subcontratos con las contrapartes disponibles | Reserva breve del apartado al guardar. |
+| Finanzas | Registrar previsiones, cuentas por cobrar o pagar y retenciones compatibles | Reserva breve del apartado al guardar. |
+| Certificaciones | Abrir, revisar y guardar borradores | Los borradores del presupuesto emitido elegido. |
 
-## Actualización, desconexión y revocación
+La edición de insumos requiere editar Presupuesto. Para editar Planificación se
+necesita consultar Presupuesto, Insumos y Finanzas. Materiales, Subcontrataciones,
+Finanzas y Certificaciones dependen de referencias entre apartados y requieren
+lectura de toda la obra. Concedé ese acceso solo si corresponde.
 
-Las vinculaciones y las identidades del equipo se conservan al cerrar el
-programa. Con las conexiones activas, el proceso nativo comprueba cambios cada
-30 segundos; no hace falta mantener abierta la pantalla P2P. **Buscar cambios**
-fuerza una comprobación y **Actualizar estado** consulta el resultado local.
-Con varios propietarios desconectados, los tiempos de conexión pueden demorar
-la siguiente comprobación.
+Los catálogos generales, los contactos, los archivos y fotos externos, las
+importaciones, la emisión de presupuestos y certificados y los movimientos de
+fondos quedan a cargo del propietario. Las operaciones del invitado utilizan
+los recursos, depósitos, contrapartes y referencias que ya figuran en la obra.
+Los documentos emitidos mantienen sus restricciones habituales.
 
-Ambos programas deben estar abiertos y conectados para recibir una versión
-nueva. Si uno está desconectado, la copia anterior sigue disponible, con su
-fecha y el resultado de la última comprobación. No hay un servidor que guarde
-las obras: si el propietario está desconectado cuando vuelve el observador,
-este conserva su última copia y espera a que vuelvan a coincidir conectados.
-Cuando sucede, recibe el estado más reciente, sin tener que reconstruir todos
-los cambios intermedios.
+## Si se corta la conexión
 
-**Pausar conexiones** detiene el acceso de red, manteniendo las copias locales.
-**Revocar acceso**, en el propietario, bloquea futuras consultas de esa
-invitación. No puede borrar información que el observador ya recibió o copió.
-**Desvincular**, en el observador, elimina su copia local y detiene esa suscripción;
-no modifica la obra del propietario.
+- **Se desconecta un invitado.** Su reserva se renueva cada 5 segundos mientras
+  edita y vence a los 30 segundos de la última renovación. Una reserva vencida
+  ya no autoriza ningún guardado. Si sigue abierto el diálogo, copiá los datos
+  pendientes antes de cerrarlo y volvé a abrir el registro actualizado.
+- **Se desconecta el propietario.** Los invitados pueden consultar la última
+  copia recibida. Las escrituras quedan suspendidas. Volvé a abrir CPObras
+  en la PC propietaria con la misma base y activá las conexiones.
+- **Guardado sin confirmar.** La conexión pudo haberse cortado después de
+  guardar. Revisá la obra actualizada antes de volver a cargar la operación.
+  CPObras evita reenviar automáticamente una escritura incierta.
+- **Pausar conexiones** suspende el acceso de red de ese equipo. **Revocar
+  acceso** anula una invitación y sus reservas. Las copias que ya recibió el
+  invitado permanecen en su poder. **Desvincular** elimina la copia local del
+  invitado sin modificar la obra original.
 
-## Conexión por Internet
+## Conectividad y límites
 
-Se usa iroh 1.4.1: QUIC cifrado y autenticado por identidad del equipo, conexión
-directa cuando es posible y relay público cuando las redes no permiten esa
-conexión. No requiere configurar puertos del router ni un servidor propio de
-CPOBRAS. Los relays retransmiten tráfico cifrado; no almacenan una copia de la obra.
-La infraestructura pública y la resolución de identidades dependen de iroh y su
-política/disponibilidad, y requieren acceso a Internet desde ambos equipos.
+**Solo red local** usa conexiones directas QUIC cifradas mediante iroh. La
+invitación incluye la dirección local y CPObras conserva el puerto UDP del
+equipo al reiniciar. Comprobá que ambas PC estén en la misma red y que el
+firewall permita CPObras en la red privada. Si cambia la IP del propietario
+y el equipo deja de conectarse, generá una invitación nueva. Una dirección
+local estable facilita las reconexiones.
 
-Cada petición exige la invitación válida, la identidad vinculada y un acceso no
-revocado. El protocolo solo ofrece consultar una obra; no hay comandos remotos
-para editar, ejecutar programas o acceder a toda la base. La exportación filtra
-los datos por obra antes de enviarlos. La recepción valida el origen, los IDs,
-la versión, el tamaño y el resumen del contenido antes de publicar la copia.
+**Internet** es opcional. Usa los servicios de descubrimiento y retransmisión
+de iroh cuando hacen falta. El retransmisor transporta tráfico cifrado. La
+base original permanece en la PC propietaria. Cambiar el modo de red interrumpe
+las sesiones activas y puede requerir renovar invitaciones.
 
-## Alcance de esta primera versión
+Con la obra abierta, CPObras consulta los cambios aproximadamente cada segundo
+por una conexión persistente. Conserva los formularios activos y actualiza
+la vista cuando puede hacerlo sin descartar cambios. Las copias cerradas se
+comprueban en segundo plano cada 30 segundos. **Buscar cambios** fuerza la
+comprobación de las copias inactivas.
 
-- Límite de 32 MB por copia de obra. Se transmite una instantánea completa cuando
-  cambia, no diferencias entre filas ni edición colaborativa.
-- Archivos externos referenciados por documentación o fotos no se transfieren.
-  Los logotipos almacenados en la base sí se incluyen.
-- Las copias recibidas quedan separadas de los proyectos editables. No son una
-  segunda base SQLite abierta a través de la red y no se pueden volver a compartir.
-- Las claves e invitaciones están en el directorio local privado `p2p`; no se
-  incluyen en el respaldo SQLite. Cambiar de equipo requiere otra invitación.
-- Si el almacenamiento local no permite escribir, se conserva la copia anterior
-  y se informa un error. Las invitaciones no se incluyen en registros de estado.
-
-## Validación
-
-Se verificaron dos aplicaciones con identidades distintas, conexión QUIC real,
-recepción, actualización, ausencia de reescritura cuando no cambia la obra,
-vinculación a un solo equipo, revocación y consulta sin conexión después de
-reabrir los datos guardados. También se comprueba que la exportación no incluya
-una segunda obra, sus presupuestos o su cliente, y que el navegador no presente
-controles para modificar la copia externa.
-
-El entorno de esta sesión bloquea el relay público de Internet (rechazo del
-proxy HTTP 403). También pasó una prueba con relay local real y los transportes IP directos
-deshabilitados en ambos equipos, incluyendo creación de invitación y recepción.
-La prueba entre dos redes públicas distintas queda pendiente;
-no debe interpretarse la prueba local como validación de esa conectividad.
-
-## Permisos por apartado
-
-Los permisos actuales son Proyecto, Presupuesto, Determinación de precio,
-Insumos y composiciones, Planificación, Materiales y Acopio, Subcontrataciones,
-Libro de obra, Certificaciones y Finanzas/tablero financiero. El emisor filtra
-los datos antes de enviarlos, además de restringir los controles de la interfaz.
-Las invitaciones previas conservan su alcance mediante los permisos generales
-anteriores. Para configurar y recibir la nueva granularidad, actualizá ambos
-equipos. Planificación sin presupuesto ni finanzas no transmite costos del
-cronograma ni documentos financieros.
+La primera sincronización recibe una copia de hasta 32 MB filtrada según los
+permisos. Las actualizaciones posteriores usan diferencias cuando hay una
+revisión de base compatible. Cada solicitud de edición admite hasta 2 MB.
+Las identidades y vinculaciones por equipo están en el directorio privado
+`p2p`, separado de los respaldos SQLite. Cada invitación identifica un equipo,
+de modo que las personas que usan la misma cuenta del sistema operativo
+comparten sus permisos.

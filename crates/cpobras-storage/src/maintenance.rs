@@ -82,6 +82,8 @@ impl LocalStore {
 
     /// Validate before altering the live connection. A safety snapshot is the caller's responsibility.
     pub fn restore_from(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        // SQLite's online backup API replaces pages without firing row triggers.
+        self.ensure_no_edit_locks()?;
         let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         verify(&source)?;
         let current: i64 =

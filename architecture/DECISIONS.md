@@ -2,12 +2,13 @@
 
 - Domain logic lives in Rust, with decimal values for costs and quantities.
 - The local-first persisted datastore is SQLite; no shared/network SQLite writes.
-- Synchronization will use an explicit application server and PostgreSQL.
+- The project owner coordinates P2P sessions and is the sole SQLite writer for
+  the shared project. Remote devices hold filtered, read-only projections.
 - IDs are UUIDs to support offline entity creation.
 - Financial documents must store immutable price snapshots and revision history.
 - All edits from AI tools will require an explicit human review before persistence.
 - SQLite storage and the local Tauri desktop implement stages 1–10.
-  Authentication, collaboration, AI and distribution remain in stages 11–12.
+  Collaboration authenticates paired devices, with grant-specific access.
 - Monetary and measured-quantity values cross IPC as decimal strings. Frontend
   subtotals use scaled BigInt arithmetic and round only when formatting.
 - Invalid monetary display values are shown as unavailable, never silently as zero.
@@ -78,3 +79,24 @@
   Source library ACU links are retained separately for explicit repricing.
 - Pattern application adopts existing destination resource prices. New resources
   seed the destination price book; no implicit FX conversion occurs.
+
+## Owner-coordinated collaboration
+
+- Keep the read-only protocol for pairing and snapshot replication. The separate
+  collaboration protocol requires an existing grant bound to the authenticated
+  QUIC peer. Old grants deserialize with an empty set of writable areas.
+- Authorize every request against the current grant and its project. Map each
+  canonical resource to a typed, allowlisted domain operation. Never forward a
+  remote command to the general Tauri dispatcher.
+- Acquire locks in grant, coordinator, store order. The store is held only for
+  local work. Each lease is scoped to the grant, project and resource with a
+  fresh opaque token. SQLite TEMP triggers protect the same resources from
+  owner operations that enter through other commands. The application mirrors
+  the remaining reservations under the store mutex during each authorized write.
+- An opened project reuses a QUIC connection and compares its filtered revision
+  once per second. A changed projection is transmitted as JSON pointer replacements
+  or a full copy. Check the origin, project, base revision and final digest before
+  atomically publishing the received copy. Never replay an unacknowledged edit.
+- The invitation identifies the coordinator for the lifetime of the link. Loss of
+  that coordinator leaves the guest's cached projection available for consultation.
+  No peer election or reconciliation of disconnected edits takes place.

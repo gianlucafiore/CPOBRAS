@@ -147,6 +147,7 @@ commands.allow = [
   "create_plan_baseline",
   "list_plan_baselines",
   "list_plan_revisions",
+  "p2p_live",
   "p2p_status",
   "p2p_projects",
   "p2p_set_permissions",

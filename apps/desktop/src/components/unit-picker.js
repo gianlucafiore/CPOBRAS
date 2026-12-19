@@ -70,6 +70,7 @@ export function createUnitPicker({
   }
   function open(input) {
     hide();
+    if (input.readOnly) return;
     const query = normalize(input.value),
       box = input.closest(".unit-picker").querySelector(".unit-results");
     box.innerHTML =
@@ -80,7 +81,7 @@ export function createUnitPicker({
             `<button type="button" role="option" data-action="unit-select" data-symbol="${e(u.symbol)}">${e(u.symbol + " · " + u.name)}</button>`,
         )
         .join("") +
-      `<button type="button" role="option" data-action="unit-add">${uiHtml("＋ Agregar unidad")}${query ? " «" + e(input.value.trim()) + "»" : ""}</button>`;
+      (state.remoteProject ? "" : `<button type="button" role="option" data-action="unit-add">${uiHtml("＋ Agregar unidad")}${query ? " «" + e(input.value.trim()) + "»" : ""}</button>`);
     box.hidden = false;
     input.setAttribute("aria-expanded", "true");
   }
@@ -214,7 +215,7 @@ export function createUnitPicker({
     const input = evt.target
       .closest?.(".unit-picker")
       ?.querySelector(".unit-search");
-    if (!input) return false;
+    if (!input || input.readOnly) return false;
     const box = input.closest(".unit-picker").querySelector(".unit-results");
     if (evt.key === "Escape" && !box.hidden) {
       evt.preventDefault();

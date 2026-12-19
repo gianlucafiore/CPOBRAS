@@ -81,6 +81,7 @@ pub(crate) fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri:
             commands::ai::ai_help,
             commands::ai::open_ai_source,
             commands::ai::ai_cancel,
+            commands::p2p::p2p_live,
             commands::p2p::p2p_status,
             commands::p2p::p2p_projects,
             commands::p2p::p2p_set_permissions,

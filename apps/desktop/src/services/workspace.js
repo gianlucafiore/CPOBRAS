@@ -14,7 +14,7 @@ export function projectsWithProfileNames(projects, profiles) {
   });
 }
 
-export function createWorkspaceService({ invoke,globalInvoke=invoke, state, currentLine, render, window = globalThis.window }) {
+export function createWorkspaceService({ invoke,globalInvoke=invoke, live, state, currentLine, render, window = globalThis.window }) {
   const lastWorkedBudgets = new Map();
   let panelRequest = 0;
 
@@ -236,6 +236,7 @@ export function createWorkspaceService({ invoke,globalInvoke=invoke, state, curr
     state.estimates = [];
     state.selectedSectionId = null;
     state.projectId = id;
+    await live?.enter(id);
     state.view = "management";
     state.panel = state.remoteProject?.data.permissions?.resources===false?"takeoffs":"acu";
     state.selectedLineId = null;

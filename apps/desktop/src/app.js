@@ -13,6 +13,7 @@ import { createResourceImport } from "./components/resource-import.js";
 import { createAdjustmentAgreement } from "./components/adjustment-agreement.js";
 import { createSystemSettings } from "./components/system-settings.js";
 import {createRemoteInvoke,protectRemoteControls,remoteActionAllowed} from "./services/remote-workspace.js";
+import {createCollaboration, editorResource} from "./services/collaboration.js";
 import { createSharing } from "./components/sharing.js";
 import { createPersons } from "./components/persons.js";
 import { createOrganizations } from "./components/organizations.js";
@@ -74,18 +75,23 @@ export function createWorkspaceApp({
       pendingCommands--;
     }
   };
-  invoke=createRemoteInvoke(nativeInvoke,state);
+  const live = createCollaboration({
+    state, nativeInvoke, window, document, render, root,
+    refresh: refreshLiveProject,
+    canRefresh: canRefreshLive,
+  });
+  invoke=createRemoteInvoke(nativeInvoke,state,live);
   const selectors = createSelectors(state);
   const service = createWorkspaceService({
     invoke,
     state,
     currentLine: selectors.currentLine,
-    globalInvoke:nativeInvoke,
+    globalInvoke:nativeInvoke, live,
     render,
     window,
   });
   const context = {
-    invoke,
+    invoke, live,
     state,
     ...selectors,
     ...service,
@@ -105,8 +111,11 @@ export function createWorkspaceApp({
   const unitPicker = createUnitPicker(context);
   const resourcePicker = createResourcePicker(context);
   const resourceImport = createResourceImport(context);
-  const entityActions = createEntityActions({...context,onArchived:async kind=>{if(kind==="nested_analysis")await costing.refresh();}});
-  const acuInsertPicker = createAcuInsertPicker({state, invoke: nativeInvoke, render, document});
+  const entityActions = createEntityActions({...context,onArchived:async kind=>{
+    if (kind === "project" && !state.projectId) live.leave();
+    if (kind === "nested_analysis") await costing.refresh();
+  }});
+  const acuInsertPicker = createAcuInsertPicker({state, invoke, render, document});
   const modalMarkup = createModalRenderer({...context, acuPickerMarkup:acuInsertPicker.markup});
   const operations = createOperationsWorkspace(context);
   const management = createManagementWorkspace(context);
@@ -147,7 +156,30 @@ export function createWorkspaceApp({
     directCostsMarkup: pricing.directPane,
     memoryMarkup: presentation.markup,
   });
-  const { act, handleSubmit } = createActions({ ...context, refreshProjectProfile: management.refreshProjectProfile });
+  const { act: runAction, handleSubmit } = createActions({ ...context, refreshProjectProfile: management.refreshProjectProfile });
+  // Keyboard shortcuts, double clicks and the context menu all use this path.
+  async function act(button) {
+    const action = button.dataset.action;
+    const resource = editorResource(state, action);
+    if (!resource) return runAction(button);
+    if (state.busy || state.modal || !remoteActionAllowed(state, button)) return;
+    const home = action === "edit-project" && !state.projectId;
+    try {
+      state.busy = true;
+      if (home) await live.enter(button.dataset.id);
+      await live.acquire(resource);
+      await runAction(button, { openingDialog: true });
+      if (state.modal) state.modal.resource = resource;
+    } finally {
+      state.busy = false;
+      if (!state.modal) releaseDialog(resource);
+    }
+  }
+  function releaseDialog(resource) {
+    if (!resource) return;
+    void live.release(resource);
+    if (!state.projectId) live.leave();
+  }
   const interactions = createBudgetInteractions({ ...context, act });
   const { loadCollections, openEstimate } = service;
   function renderSelection() {
@@ -176,6 +208,10 @@ export function createWorkspaceApp({
     if (tabs) tabs.innerHTML = detailTabs();
     detail.innerHTML = detailContent();
     protectRemoteControls(detail.parentElement, state);
+    if (state.remoteProject) {
+      const remove = root.querySelector('[data-action="delete-line"]');
+      if (remove) remove.disabled = !remoteActionAllowed(state, remove);
+    }
   }
   const history = [];
   let historyIndex = -1, restoringHistory = false;
@@ -195,11 +231,14 @@ export function createWorkspaceApp({
       if (target.remote && state.remoteProject?.id !== target.remote) {
         await openExternalProject(target.remote);
       } else if (!target.remote && state.remoteProject) {
+        live.leave();
+        state.projectId = null;
         state.remoteProject = null;
         await service.loadCollections();
       }
       if (target.projectId && state.projectId !== target.projectId) await service.openProject(target.projectId);
       if (!target.projectId) {
+        live.leave();
         service.clearBudget();
         state.projectId = null;
         state.estimates = [];
@@ -305,6 +344,7 @@ export function createWorkspaceApp({
     for(const item of offsets){const el=root.querySelectorAll(item.selector)[item.index];if(el){el.scrollTop=item.top;el.scrollLeft=item.left;}}
     renderedContext=contextKey;
     protectRemoteControls(root,state);
+    live.paint();
     const restored = document.querySelector(".table-scroll");
     if (restored) restored.scrollTop = position;
     if (state.search) filterRows(state.search);
@@ -348,6 +388,7 @@ export function createWorkspaceApp({
       !window.confirm(uiText("Tenés cambios sin guardar. ¿Descartarlos y cerrar?"))
     )
       return false;
+    releaseDialog(state.modal?.resource);
     state.modal = null;
     state.modalDirty = false;
     render();
@@ -391,6 +432,8 @@ export function createWorkspaceApp({
       )
     )
       return false;
+    if (state.view === "planning") await live.release("planning");
+    if (state.view === "management") await live.release("project_data");
     state.pageDirty = false;
     return true;
   }
@@ -509,6 +552,7 @@ export function createWorkspaceApp({
     render();
     try {
       if (action === "go-home" || action === "open-general-calendar") {
+        live.leave();
         if(state.remoteProject){state.remoteProject=null;state.projects=[];state.clients=[];state.resources=[];state.analyses=[];state.organizations=[];}
 
         Object.assign(state, {
@@ -589,19 +633,55 @@ export function createWorkspaceApp({
     await service.openEstimate(state.estimates[0]?.id || null);
     await showExternalView('workspace');render();
   }
-  async function refreshExternalSession(){
-    const before=state.remoteProject;if(!before||state.busy||state.navigating||state.pageDirty||document.querySelector('[role=dialog]'))return;
-    const links=await nativeInvoke('p2p_projects');const link=links.find(p=>p.id===before.id);
-    if(state.remoteProject!==before||!link||link.revision===before.revision&&link.received_at===before.received_at&&link.revoked===before.revoked&&(link.error||null)===(before.error||null))return;
-    const remote=await nativeInvoke('p2p_read',{id:before.id});
-    if(state.remoteProject!==before)return;
-    state.busy=true;
-    try{
-      const view=state.view,estimateId=state.estimateId,lineId=state.selectedLineId;
-      state.remoteProject={...remote,id:before.id};await service.loadCollections();await service.loadEstimates();
-      state.estimateId=state.estimates.some(e=>e.id===estimateId)?estimateId:state.estimates[0]?.id||null;
-      state.selectedLineId=lineId;await service.loadEstimate();await showExternalView(view);render();
-    }finally{state.busy=false;}
+  function canRefreshLive() {
+    return state.projectId && !state.busy && !state.navigating && !state.pageDirty &&
+      !state.modal && !state.contextMenu && !document.querySelector('[role=dialog]') &&
+      !pricing.model.dirty && (state.view !== "planning" || !planning.model.dirty) &&
+      (state.view !== "operations" || !operations.hasUnsaved()) &&
+      !document.activeElement?.matches?.('input,textarea,select,[contenteditable=true]');
+  }
+
+  async function refreshExternalSession() {
+    // Preserve the slower snapshot-only protocol for older owners.
+    const before = state.remoteProject;
+    if (!before || state.live?.active || !canRefreshLive()) return;
+    const links = await nativeInvoke("p2p_projects");
+    const link = links.find(p => p.id === before.id);
+    if (!link || state.live?.active || state.remoteProject !== before || !canRefreshLive()) return;
+    if (link.revision !== before.revision || link.received_at !== before.received_at ||
+        link.revoked !== before.revoked || (link.error || null) !== (before.error || null))
+      await refreshLiveProject();
+  }
+
+  async function refreshLiveProject() {
+    const before = state.remoteProject, view = state.view;
+    const estimateId = state.estimateId, lineId = state.selectedLineId;
+    state.busy = true;
+    root.inert = true;
+    try {
+      if (before) {
+        const remote = await nativeInvoke("p2p_read", { id: before.id });
+        state.remoteProject = { ...remote, id: before.id };
+      }
+      await service.loadCollections();
+      await service.loadEstimates();
+      state.estimateId = state.estimates.some(e => e.id === estimateId)
+        ? estimateId : state.estimates[0]?.id || null;
+      state.selectedLineId = lineId;
+      await service.loadEstimate();
+      if (view === "budget-tools" && (!before || remoteActionAllowed(state, {dataset:{action:"open-budget-tools"}})))
+        await budgetTools.act({dataset:{action:"open-budget-tools"}});
+      else if (before && view !== "budget-printing") await showExternalView(view);
+      else if (view === "operations") await operations.act({dataset:{action:"open-operations"}});
+      else if (view === "planning") await planning.act({dataset:{action:"open-planning"}});
+      else if (view === "management") await management.act({dataset:{action:"open-management"}});
+      else if (view === "price-determination") await pricing.act({dataset:{action:"open-price-determination"}});
+      else if (view === "budget-printing") await printing.act({dataset:{action:"open-budget-printing"}});
+      render();
+    } finally {
+      state.busy = false;
+      root.inert = false;
+    }
   }
   async function switchEstimate(id) {
     if (state.busy || state.navigating) return;
@@ -956,6 +1036,7 @@ export function createWorkspaceApp({
     if (!group && form.id !== "dialog-form") return;
     evt.preventDefault();
     if (state.busy) return;
+    const resource = form.id === "dialog-form" && state.modal?.resource;
     const submit = form.querySelector('[type="submit"]');
     state.busy = true;
     form.inert = true;
@@ -976,6 +1057,7 @@ export function createWorkspaceApp({
           "planning-finance",
           "planning-agreement",
           "budget-bulk-form",
+          "line-formula-form",
           "nested-analysis-form",
           "price-list-form",
           "scoped-price-form",
@@ -994,6 +1076,10 @@ export function createWorkspaceApp({
       }
     } finally {
       state.busy = false;
+      if (!state.modal && resource) {
+        state.modalDirty = false;
+        releaseDialog(resource);
+      }
       if (form.isConnected) form.inert = false;
       if (submit?.isConnected) submit.disabled = false;
     }
@@ -1033,7 +1119,7 @@ export function createWorkspaceApp({
     }
     if (
       evt.target.closest?.(
-        "#p2p-invite-form,#p2p-join-form,#p2p-access-form,#organization-create-form,#print-profile-form,#management-form,#project-attachment-form,#planning-task-form,#planning-split-form,#planning-settings,#planning-finance,#planning-agreement,#system-calendar,#system-index,#budget-bulk-form,#nested-analysis-form,#price-list-form,#scoped-price-form,#fx-quote-form",
+        "#p2p-invite-form,#p2p-join-form,#p2p-access-form,#organization-create-form,#print-profile-form,#management-form,#project-attachment-form,#planning-task-form,#planning-split-form,#planning-settings,#planning-finance,#planning-agreement,#system-calendar,#system-index,#budget-bulk-form,#line-formula-form,#nested-analysis-form,#price-list-form,#scoped-price-form,#fx-quote-form",
       )
     )
       if(evt.target.name!=="calendar-month")state.pageDirty = true;
@@ -1110,7 +1196,7 @@ export function createWorkspaceApp({
     if (aiForms.input(evt.target)) return;
     if (
       evt.target.closest?.(
-        "#p2p-invite-form,#p2p-join-form,#p2p-access-form,#organization-create-form,#print-profile-form,#management-form,#project-attachment-form,#planning-task-form,#planning-split-form,#planning-settings,#planning-finance,#planning-agreement,#system-calendar,#system-index,#budget-bulk-form,#nested-analysis-form,#price-list-form,#scoped-price-form,#fx-quote-form",
+        "#p2p-invite-form,#p2p-join-form,#p2p-access-form,#organization-create-form,#print-profile-form,#management-form,#project-attachment-form,#planning-task-form,#planning-split-form,#planning-settings,#planning-finance,#planning-agreement,#system-calendar,#system-index,#budget-bulk-form,#line-formula-form,#nested-analysis-form,#price-list-form,#scoped-price-form,#fx-quote-form",
       )
     )
       if(evt.target.name!=="calendar-month")state.pageDirty = true;
@@ -1233,7 +1319,19 @@ export function createWorkspaceApp({
   })();
 
   async function flushPending(){
-    try{if(!(await management.flushProfile()))return false;await presentation.flush();await pricing.flush();if(pricing.hasUnsavedForm()){state.message=uiText("Terminá o cerrá la ventana de edición antes de salir.");render();return false;}return true;}
+    try {
+      if (!(await management.flushProfile())) return false;
+      await presentation.flush();
+      await pricing.flush();
+      if (pricing.hasUnsavedForm()) {
+        state.message = uiText("Terminá o cerrá la ventana de edición antes de salir.");
+        render();
+        return false;
+      }
+      if ((state.live?.active || state.remoteProject) && !(await protectContext())) return false;
+      await live.leave();
+      return true;
+    }
     catch(error){state.message='No se pudo guardar antes de cerrar: '+String(localizedError(error, state.language));render();return false;}
   }
   return { state, ready, render, flushPending };

@@ -29,4 +29,4 @@ operaciones que puede invocar exclusivamente la ventana principal local.
 
 Los roles cargados en Organización definen responsabilidades de trabajo. Esta
 versión local no implementa inicio de sesión ni aislamiento entre usuarios del
-mismo equipo; la autenticación colaborativa corresponde a una etapa posterior.
+mismo equipo; la [vinculación P2P](../../docs/P2P.md) autentica el equipo invitado y controla sus permisos por obra y apartado.

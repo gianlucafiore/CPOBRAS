@@ -38,6 +38,10 @@ impl LocalStore {
     pub fn shared_site_entries(&self, project: Uuid) -> Result<Vec<SiteEntry>> {
         Ok(self.conn.prepare(&format!("SELECT {COLUMNS} FROM site_book_entries WHERE project_id=?1 AND confirmed_at IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 10000"))?.query_map([project.to_string()],row)?.collect::<std::result::Result<Vec<_>,_>>()?)
     }
+    /// For authenticated site-book editors only. Ordinary copies exclude drafts.
+    pub fn site_entries_for_editor(&self, project: Uuid) -> Result<Vec<SiteEntry>> {
+        Ok(self.conn.prepare(&format!("SELECT {COLUMNS} FROM site_book_entries WHERE project_id=?1 ORDER BY created_at DESC,rowid DESC LIMIT 10000"))?.query_map([project.to_string()],row)?.collect::<std::result::Result<Vec<_>,_>>()?)
+    }
     pub fn site_entries(&self, project: Uuid, page: u32) -> Result<SitePage> {
         let total: u32 = self.conn.query_row(
             "SELECT count(*) FROM site_book_entries WHERE project_id=?1",

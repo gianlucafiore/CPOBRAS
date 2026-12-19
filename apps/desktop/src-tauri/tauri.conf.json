@@ -31,7 +31,7 @@
     "active": true,
     "targets": "all",
     "shortDescription": "Cómputos, presupuestos y gestión de obras",
-    "longDescription": "CPOBRAS permite gestionar obras, presupuestos, análisis de costos, planificación y copias de seguridad locales, con consulta P2P de solo lectura.",
+    "longDescription": "CPOBRAS permite gestionar obras, presupuestos, análisis de costos, planificación y copias de seguridad locales, con colaboración P2P y permisos por equipo.",
     "category": "Productivity",
     "icon": [
       "icons/icon.png",

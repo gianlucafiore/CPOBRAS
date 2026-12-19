@@ -2,7 +2,11 @@ import { uiText } from "./interface-language.js";
 /** Serial optimistic saves with a durable, database-scoped recovery journal. */
 export function createPriceAutosave({state,model:m,invoke,window,onStatus=()=>{}}){
  let context=null,timer=null,flight=null,last='',generation=0;
- const key=id=>'cpobras.price-draft.v1:'+encodeURIComponent(state.database?.path||state.database?.scope||'local')+':'+id;
+ const key=id=>{
+  const db=encodeURIComponent(state.database?.path||state.database?.scope||'local');
+  const source=state.remoteProject ? 'p2p:'+state.remoteProject.id+':' : '';
+  return 'cpobras.price-draft.v1:'+db+':'+source+id;
+ };
  const remove=k=>{try{window.localStorage?.removeItem(k);}catch{}};
  const read=k=>{try{return JSON.parse(window.localStorage?.getItem(k)||'null');}catch{return null;}};
  function journal(){
@@ -20,10 +24,17 @@ export function createPriceAutosave({state,model:m,invoke,window,onStatus=()=>{}
  function bind(saved,id,editable){
   if(timer)window.clearTimeout(timer);timer=null;context={id,key:key(id)};generation++;last=JSON.stringify(m.definition);m.saveStatus='saved';m.recoveryDraft=null;
   const draft=read(context.key);
-  if(draft&&editable){
-   if(draft.revision===saved.revision&&Array.isArray(draft.definition?.rows)){m.definition=draft.definition;changed();}
-   else if(JSON.stringify(draft.definition)===JSON.stringify(saved.definition)){remove(context.key);}
-   else{m.saveStatus='conflict';m.error=uiText("Hay un borrador recuperado y cambios de otra sesión. Recargá y revisá el conflicto antes de guardar.");m.recoveryDraft=draft;}
+  if(draft&&editable&&Array.isArray(draft.definition?.rows)){
+   if(JSON.stringify(draft.definition)===JSON.stringify(saved.definition)){remove(context.key);}
+   else if(!state.remoteProject&&draft.revision===saved.revision){m.definition=draft.definition;changed();}
+   else{
+    // Never replay an unconfirmed remote write, even at the same revision.
+    m.saveStatus='conflict';
+    m.error=draft.revision===saved.revision
+      ?uiText("Borrador recuperado · pendiente de guardar")
+      :uiText("Hay un borrador recuperado y cambios de otra sesión. Recargá y revisá el conflicto antes de guardar.");
+    m.recoveryDraft=draft;
+   }
   }
  }
  async function flush(){

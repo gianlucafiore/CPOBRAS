@@ -1,3 +1,4 @@
+import { mayEdit } from "../services/collaboration.js";
 import { uiText, uiHtml } from "../services/interface-language.js";
 import {priceCostFactor,priceRowLabel} from "../services/price-summary.js";
 import {estimateMonths,applyEstimateDuration,organizationCostAmount} from "../services/price-duration.js";
@@ -27,12 +28,17 @@ export function createPriceDetermination({
   state,
   render,
   loadEstimate,
-  editable,
+  editable: localEditable,
+  live,
   currentEstimate,
   document,
   window,
   FormData,
 }) {
+  const editable = () => state.remoteProject
+    ? mayEdit(state, "price") && currentEstimate()?.issued === false
+    : localEditable();
+  const priceResource = () => `price:${state.estimateId}`;
   const m = {
     definition: { rows: [] },
     calculation: null,
@@ -196,6 +202,8 @@ export function createPriceDetermination({
       )
     )
       return false;
+    if (["direct-item", "item", "indirect"].includes(m.modal?.kind))
+      void live?.release(priceResource());
     m.modal = null;
     redraw();
     return true;
@@ -379,7 +387,7 @@ export function createPriceDetermination({
       return true;
     }
     if (action === "price-reload") {
-      if(m.dirty && ['error','conflict'].includes(m.saveStatus)){
+      if((m.dirty || m.recoveryDraft) && ['error','conflict'].includes(m.saveStatus)){
         if(window.confirm(uiText("¿Descartar el borrador local y recargar los valores guardados?"))){autosave.discard();await open();}
         return true;
       }
@@ -409,6 +417,10 @@ export function createPriceDetermination({
     }
     if (!editable()) return true;
     const row = selected();
+    if (["price-add-direct", "price-add-group", "price-add-item", "price-edit-item"].includes(action)) {
+      if (m.dirty) await autosave.flush();
+      await live?.acquire(priceResource());
+    }
     if(action==='price-add-indirect'){
       const orgId=state.projects.find(p=>p.id===state.projectId)?.organization_id;
       if(!orgId)throw Error(uiText("La obra no tiene organización asignada"));
@@ -416,6 +428,7 @@ export function createPriceDetermination({
       if(!plan.data.items.length)throw Error(uiText("Cargá primero los gastos en Inicio → Organizaciones → Gastos indirectos"));
       const currency=v=>['Usd','USD'].includes(v)?'USD':'ARS';
       if(currency(plan.data.currency)!==currency(currentEstimate().currency))throw Error(uiText("La moneda de los gastos de la organización debe coincidir con la del presupuesto"));
+      await live?.acquire(priceResource());
       m.modal={kind:'indirect',dirty:false,plan:plan.data,organizationName:state.organizations.find(o=>o.id===orgId)?.name||'Organización'};redraw();return true;
     }
     if(action==='price-link-indirect-duration'){
@@ -547,7 +560,7 @@ export function createPriceDetermination({
       Object.assign(row,{role:'overhead',label:'Gastos indirectos',items:m.modal.plan.items.map(i=>({id:window.crypto.randomUUID(),parent_id:null,group:false,description:i.description,unit:{once:'un',monthly:'mes',yearly:'año'}[i.periodicity],quantity:'1',unit_price:i.amount,participation_percent:value('allocation'),periodic:null,months:i.periodicity==='once'?null:duration(),use_estimate_duration:i.periodicity!=='once',months_per_payment:i.periodicity==='yearly'?'12':null,resource_id:null,resource_kind:null}))});
       if(existing)definition.rows.splice(definition.rows.findIndex(r=>r.id===existing.id),1,row);else definition.rows.unshift(row);
       const calc=await invoke('calculate_price_definition',{estimateId:state.estimateId,definition});
-      m.definition=definition;m.calculation=calc;m.selectedId=row.id;m.dirty=true;autosave.changed();await autosave.flush();m.modal=null;redraw();return;
+      m.definition=definition;m.calculation=calc;m.selectedId=row.id;m.dirty=true;autosave.changed();await autosave.flush();await live?.release(priceResource());m.modal=null;redraw();return;
     }
     if(form.id==='price-direct-form'){
       if(!editable())throw Error(uiText("El presupuesto es de solo lectura"));
@@ -557,9 +570,10 @@ export function createPriceDetermination({
       const item={id:m.modal.item.id,parent_id:null,group:false,description:resource.description,unit:resource.unit,resource_id:resource.id,resource_kind:resource.kind,months:value('directPeriod')==='monthly'?(data.has('directOverride')?value('directMonths'):duration()):null,use_estimate_duration:value('directPeriod')==='monthly'&&!data.has('directOverride'),months_per_payment:null,periodic:null,participation_percent:'100',quantity:value('directQuantity'),unit_price:value('unitPrice')};
       const index=row.items.findIndex(i=>i.id===item.id);if(index<0)row.items.push(item);else row.items[index]=item;
       const calc=await invoke('calculate_price_definition',{estimateId:state.estimateId,definition});
-      m.definition=definition;m.calculation=calc;m.dirty=true;autosave.changed();await autosave.flush();m.modal=null;redraw();return;
+      m.definition=definition;m.calculation=calc;m.dirty=true;autosave.changed();await autosave.flush();await live?.release(priceResource());m.modal=null;redraw();return;
     }
     if (form.id === "price-item-form") {
+      if (!editable()) throw Error(uiText("El presupuesto es de solo lectura"));
       const definition = structuredClone(m.definition),
         row = definition.rows.find((r) => r.id === m.selectedId),
         old = m.modal.item;
@@ -569,7 +583,7 @@ export function createPriceDetermination({
         months: old.months!=null||old.use_estimate_duration?(data.has('itemDurationOverride')?value('itemDurationMonths'):duration()):null,
         use_estimate_duration: (old.months!=null||old.use_estimate_duration)&&!data.has('itemDurationOverride'),
         months_per_payment: old.months_per_payment??null,
-        id: old.id || window.crypto.randomUUID(),
+        id: old.id || (m.modal.draftId ||= window.crypto.randomUUID()),
         parent_id: value("parentId") || null,
         group: old.group,
         description: value("description"),
@@ -598,6 +612,11 @@ export function createPriceDetermination({
       m.calculation = calculation;
       m.error = "";
       m.dirty = true;
+      if (state.live?.active || state.remoteProject) {
+        autosave.changed();
+        await autosave.flush();
+      }
+      await live?.release(priceResource());
       m.modal = null;
       redraw();
     }

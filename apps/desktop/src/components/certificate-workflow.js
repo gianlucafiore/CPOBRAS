@@ -1,9 +1,11 @@
+import { canEditCertificates, remoteCertificateActionAllowed } from "../services/certificate-access.js";
 import { uiText, uiHtml } from "../services/interface-language.js";
 import { e, field, select, dateToday } from "./helpers.js";
 import { numeric, money, sumDecimals, multiplyDecimals, percentageOf, divideDecimals, compareDecimals, truncateDecimals } from "../decimal.js";
 import { exportCertificate } from "../services/construction-export.js";
 export function createCertificateWorkflow({
   invoke,
+  live,
   state,
   model,
   render,
@@ -24,11 +26,20 @@ export function createCertificateWorkflow({
     payment: null,
     previewError: "",
   };
+  let reservation = null;
+  async function leave() {
+    clearTimeout(previewTimer);
+    ++previewGeneration;
+    const key = reservation;
+    reservation = null;
+    view.draft = null;
+    view.sheet = null;
+    view.dirty = false;
+    if (key) await live?.release(key);
+  }
   async function load() {
     if (view.project !== model.projectId + ":" + model.estimateId) {
-      view.draft = null;
-      view.sheet = null;
-      view.dirty = false;
+      await leave();
       view.project = model.projectId + ":" + model.estimateId;
       view.contractId = null;
       view.payment = null;
@@ -93,8 +104,10 @@ export function createCertificateWorkflow({
     d.operation.reconcile_ids =
       d.kind === "certificate" ? f.getAll("reconcile_id").map(String) : [];
   }
-  let saving = null, editVersion = 0;
+  let saving = null, calculating = null, editVersion = 0;
   async function save() {
+    // Keep delayed previews from racing a focus-out save on the same lease.
+    if (calculating) await calculating.catch(() => {});
     while (saving) await saving;
     const form = document.querySelector("#certificate-workflow-form");
     if (!form || !view.draft) return;
@@ -161,12 +174,17 @@ export function createCertificateWorkflow({
     previewTimer = setTimeout(async () => {
       if (!view.draft || !document.querySelector("#certificate-workflow-form"))
         return;
+      if (saving || calculating) {
+        livePreview();
+        return;
+      }
       read();
       const id = view.draft.id;
       try {
-        const sheet = await invoke("calculate_certificate_preview", {
+        calculating = invoke("calculate_certificate_preview", {
           draft: structuredClone(view.draft),
         });
+        const sheet = await calculating;
         if (generation !== previewGeneration || view.draft?.id !== id) return;
         view.sheet = sheet;
         view.previewError = "";
@@ -192,6 +210,8 @@ export function createCertificateWorkflow({
           const status = document.querySelector("[data-preview-status]");
           if (status) status.textContent = "Vista previa pendiente: " + error;
         }
+      } finally {
+        calculating = null;
       }
     }, 180);
   }
@@ -271,7 +291,7 @@ export function createCertificateWorkflow({
       const status = r.document || r.state === "Emitido" ? "Emitido" : current ? "Abierto" : "Pendiente";
       const action = r.document
         ? `<button class="btn" data-action="ops-cert-pdf" data-id="${e(r.document.id)}">${uiHtml("Ver PDF")}</button>`
-        : current && !state.remoteProject
+        : current && canEditCertificates(state)
           ? `<button class="btn primary" data-action="${open ? "ops-cert-resume" : "ops-cert-next"}" ${open ? 'data-id="' + e(open.id) + '"' : ""}>${uiHtml("Modificar avances")}</button>`
           : "";
       const detail = compact ? `<details><summary>${uiHtml("Gastos e índice")}</summary>
@@ -315,7 +335,7 @@ export function createCertificateWorkflow({
             .slice(0, 10)
         : c.contract_terms?.start || dateToday().slice(0, 7) + "-01";
     return (
-      `<section class="workflow-editor compact-editor contract-certificates" role="dialog" aria-modal="true" aria-label="${uiHtml("Certificados del subcontrato")}"><div class="contract-certificates-heading"><h2>${uiHtml("Certificados del subcontrato {0}", [c.number])}</h2><button class="btn" data-action="ops-cert-contract-close">${uiHtml("Cerrar")}</button></div><div class="feature-toolbar">${field(uiText("Inicio del período del contratista"), "cert-start", start, 'type="date"')}${field(uiText("Fin del período del contratista"), "cert-end", dateToday(), 'type="date"')}${state.remoteProject ? "" : `<button class="btn primary" data-action="ops-cert-open" data-contract="${c.id}">${uiHtml("Modificar avances del contratista")}</button>`}</div><div class="contract-certificates-table"><table class="data-grid"><thead><tr><th>${uiHtml("Certificado")}</th><th>${uiHtml("Período")}</th><th>${uiHtml("Neto por pagar")}</th><th></th></tr></thead><tbody>${certs.map((d) => `<tr><td>${e(d.number)}</td><td>${e(d.period_start)} a ${e(d.period_end)}</td><td>${money(d.amount)}</td><td class="contract-certificate-actions"><button class="btn" data-action="ops-cert-pdf" data-id="${d.id}">${uiHtml("Ver certificado / PDF")}</button>${state.remoteProject ? "" : `<button class="btn" data-action="ops-cert-pay" data-id="${d.id}">${uiHtml("Registrar pago del certificado")}</button>`}</td></tr>`).join("")}</tbody></table></div></section>` +
+      `<section class="workflow-editor compact-editor contract-certificates" role="dialog" aria-modal="true" aria-label="${uiHtml("Certificados del subcontrato")}"><div class="contract-certificates-heading"><h2>${uiHtml("Certificados del subcontrato {0}", [c.number])}</h2><button class="btn" data-action="ops-cert-contract-close">${uiHtml("Cerrar")}</button></div><div class="feature-toolbar">${field(uiText("Inicio del período del contratista"), "cert-start", start, 'type="date"')}${field(uiText("Fin del período del contratista"), "cert-end", dateToday(), 'type="date"')}${!canEditCertificates(state) ? "" : `<button class="btn primary" data-action="ops-cert-open" data-contract="${c.id}">${uiHtml("Modificar avances del contratista")}</button>`}</div><div class="contract-certificates-table"><table class="data-grid"><thead><tr><th>${uiHtml("Certificado")}</th><th>${uiHtml("Período")}</th><th>${uiHtml("Neto por pagar")}</th><th></th></tr></thead><tbody>${certs.map((d) => `<tr><td>${e(d.number)}</td><td>${e(d.period_start)} a ${e(d.period_end)}</td><td>${money(d.amount)}</td><td class="contract-certificate-actions"><button class="btn" data-action="ops-cert-pdf" data-id="${d.id}">${uiHtml("Ver certificado / PDF")}</button>${state.remoteProject ? "" : `<button class="btn" data-action="ops-cert-pay" data-id="${d.id}">${uiHtml("Registrar pago del certificado")}</button>`}</td></tr>`).join("")}</tbody></table></div></section>` +
       editor() +
       paymentEditor()
     );
@@ -329,7 +349,7 @@ export function createCertificateWorkflow({
     if (!view.draft || !view.sheet) return "";
     const d = view.draft,
       o = d.operation;
-    return `<section class="workflow-editor certificate-editor" role="dialog" aria-modal="true" aria-label="${uiHtml("Modificar avances")}"><form id="certificate-workflow-form"><div class="feature-toolbar"><h2>${uiHtml("Modificar avances ·")} ${o.kind === "certificate" ? uiHtml("Comitente") : uiHtml("Contratista")}</h2><button type="button" class="btn" data-action="ops-cert-close">${uiHtml("Cerrar")}</button><button type="button" class="btn" data-action="ops-cert-preliminary">${uiHtml("Generar PRELIMINAR PDF")}</button><button type="button" class="btn primary" data-action="ops-cert-issue">${uiHtml("Emitir certificado aprobado")}</button></div><div class="workflow-grid">${field(uiText("Fecha de emisión / preparación"), "date", o.date, 'type="date" required')}${field(uiText("Desde"), "period_start", o.period_start, o.kind === "certificate" ? 'type="date" readonly' : 'type="date" required')}${field(uiText("Hasta"), "period_end", o.period_end, o.kind === "certificate" ? 'type="date" readonly' : 'type="date" required')}${o.kind === "subcertificate" ? field(uiText("Jornadas / horas (solo contratos por tiempo)"), "work_units", o.work_units || "0", 'type="number" min="0" step="any"') : ""}</div><p>${uiHtml("Ingresá el porcentaje o la cantidad acumulada; ambos se sincronizan automáticamente. El período es la diferencia con lo emitido anteriormente. Los avances aprobados de contratistas se incorporan al borrador, sin emitir automáticamente.")}</p>${o.kind === "certificate" ? ("<button type=\"button\" class=\"btn\" data-action=\"ops-cert-approved\">" + uiHtml("Incorporar avances aprobados de contratistas") + "</button>") : ""}<div class="certificate-body"><div class="workflow-scroll"><table class="data-grid"><thead><tr><th>${uiHtml("Ítem / partida")}</th><th>${uiHtml("Unidad")}</th><th>${uiHtml("Cantidad contratada")}</th><th>${uiHtml("Anterior %")}</th><th>${uiHtml("Acumulado %")}</th><th>${uiHtml("Cantidad acumulada")}</th><th>${uiHtml("Período %")}</th><th>${uiHtml("Restante %")}</th><th>${uiHtml("Importe período base")}</th></tr></thead><tbody>${view.sheet.rows
+    return `<section class="workflow-editor certificate-editor" role="dialog" aria-modal="true" aria-label="${uiHtml("Modificar avances")}"><form id="certificate-workflow-form"><div class="feature-toolbar"><h2>${uiHtml("Modificar avances ·")} ${o.kind === "certificate" ? uiHtml("Comitente") : uiHtml("Contratista")}</h2><button type="button" class="btn" data-action="ops-cert-close">${uiHtml("Cerrar")}</button><button type="button" class="btn" data-action="ops-cert-preliminary">${uiHtml("Generar PRELIMINAR PDF")}</button>${state.remoteProject ? `<small>${uiHtml("Solo el propietario puede emitir el certificado.")}</small>` : `<button type="button" class="btn primary" data-action="ops-cert-issue">${uiHtml("Emitir certificado aprobado")}</button>`}</div><div class="workflow-grid">${field(uiText("Fecha de emisión / preparación"), "date", o.date, 'type="date" required')}${field(uiText("Desde"), "period_start", o.period_start, o.kind === "certificate" ? 'type="date" readonly' : 'type="date" required')}${field(uiText("Hasta"), "period_end", o.period_end, o.kind === "certificate" ? 'type="date" readonly' : 'type="date" required')}${o.kind === "subcertificate" ? field(uiText("Jornadas / horas (solo contratos por tiempo)"), "work_units", o.work_units || "0", 'type="number" min="0" step="any"') : ""}</div><p>${uiHtml("Ingresá el porcentaje o la cantidad acumulada; ambos se sincronizan automáticamente. El período es la diferencia con lo emitido anteriormente. Los avances aprobados de contratistas se incorporan al borrador, sin emitir automáticamente.")}</p>${o.kind === "certificate" ? ("<button type=\"button\" class=\"btn\" data-action=\"ops-cert-approved\">" + uiHtml("Incorporar avances aprobados de contratistas") + "</button>") : ""}<div class="certificate-body"><div class="workflow-scroll"><table class="data-grid"><thead><tr><th>${uiHtml("Ítem / partida")}</th><th>${uiHtml("Unidad")}</th><th>${uiHtml("Cantidad contratada")}</th><th>${uiHtml("Anterior %")}</th><th>${uiHtml("Acumulado %")}</th><th>${uiHtml("Cantidad acumulada")}</th><th>${uiHtml("Período %")}</th><th>${uiHtml("Restante %")}</th><th>${uiHtml("Importe período base")}</th></tr></thead><tbody>${view.sheet.rows
       .map((r) => {
         const progress = d.progress.find((p) => p.line_id === r.line_id);
         const v = progress?.accumulated_percent || r.previous_percent;
@@ -370,53 +390,14 @@ export function createCertificateWorkflow({
         "",
       )}<button type="button" class="btn" data-action="ops-cert-add-extra">${uiHtml("Agregar adicional puntual")}</button></details><label>${uiHtml("Observaciones")}<textarea name="notes">${e(o.notes)}</textarea></label></div><footer class="certificate-totals" data-certificate-totals>${totals()}</footer></form></section>`;
   }
-  async function act(b) {
-    const a = b.dataset.action;
-    if (!a.startsWith("ops-cert-")) return false;
-    const editor = document.querySelector("#certificate-workflow-form");
-    if (editor && ["ops-cert-close", "ops-cert-preliminary", "ops-cert-issue", "ops-cert-approved", "ops-cert-add-extra", "ops-cert-remove-extra"].includes(a)) {
-      if (!editor.reportValidity()) return true;
-      try {
-        do { await save(); } while (view.dirty);
-      } catch (error) {
-        const status = editor.querySelector("[data-preview-status]");
-        if (status) status.textContent = String(error);
-        return true;
-      }
-    }
-    if (
-      state.remoteProject &&
-      ![
-        "ops-cert-pdf",
-        "ops-cert-refresh",
-        "ops-cert-contract",
-        "ops-cert-contract-close",
-      ].includes(a)
-    )
-      throw new Error(uiText("Obra de solo lectura"));
-    if (a === "ops-cert-refresh") await load();
-    if (a === "ops-cert-contract-close") {
-      await save();
-      view.contractId = null;
-    }
-    if (a === "ops-cert-contract") {
-      view.contractId = b.dataset.contract;
-      view.draft = null;
-      view.sheet = null;
-      view.dirty = false;
-    }
+  async function openDraft(a, b) {
     if (a === "ops-cert-next") {
       view.contractId = null;
       view.draft = await invoke("open_next_client_certificate", {
         projectId: model.projectId,
         estimateId: model.estimateId,
       });
-      await openEditorPreview();
     }
-    if (a === "ops-cert-pay") {
-      view.payment = model.docs.find((d) => d.id === b.dataset.id);
-    }
-    if (a === "ops-cert-pay-close") view.payment = null;
     if (a === "ops-cert-open" || a === "ops-cert-resume") {
       if (a === "ops-cert-resume")
         view.draft = structuredClone(
@@ -445,14 +426,63 @@ export function createCertificateWorkflow({
           end,
         });
       }
-      await openEditorPreview();
+    }
+    if (!view.draft || view.draft.issued_id) throw new Error(uiText("El borrador cambió. Volvé a abrir el certificado."));
+    await openEditorPreview();
+  }
+  async function act(b) {
+    const a = b.dataset.action;
+    if (!a.startsWith("ops-cert-")) return false;
+    const editor = document.querySelector("#certificate-workflow-form");
+    if (editor && ["ops-cert-close", "ops-cert-preliminary", "ops-cert-issue", "ops-cert-approved", "ops-cert-add-extra", "ops-cert-remove-extra"].includes(a)) {
+      try {
+        do { await save(); } while (view.dirty);
+      } catch (error) {
+        const status = editor.querySelector("[data-preview-status]");
+        if (status) status.textContent = String(error);
+        if (a === "ops-cert-close" && (state.remoteProject || state.live?.active) &&
+            window.confirm(uiText("No se pudo guardar el certificado. ¿Descartar los cambios sin guardar y cerrar?"))) {
+          await leave();
+          render();
+        }
+        return true;
+      }
+    }
+    if (
+      state.remoteProject &&
+      !remoteCertificateActionAllowed(state, b) &&
+      ![
+        "ops-cert-pdf",
+        "ops-cert-refresh",
+        "ops-cert-contract",
+        "ops-cert-contract-close",
+      ].includes(a)
+    )
+      throw new Error(uiText("Obra de solo lectura"));
+    if (a === "ops-cert-refresh") await load();
+    if (a === "ops-cert-contract-close" || a === "ops-cert-contract") {
+      await save();
+      await leave();
+      view.contractId = a === "ops-cert-contract" ? b.dataset.contract : null;
+    }
+    if (a === "ops-cert-pay") {
+      view.payment = model.docs.find((d) => d.id === b.dataset.id);
+    }
+    if (a === "ops-cert-pay-close") view.payment = null;
+    if (["ops-cert-open", "ops-cert-resume", "ops-cert-next"].includes(a)) {
+      if (reservation || view.draft) return true;
+      const key = `certificates:${model.estimateId}`;
+      await live?.acquire(key);
+      reservation = key;
+      try {
+        await openDraft(a, b);
+      } catch (error) {
+        await leave();
+        throw error;
+      }
     }
     if (a === "ops-cert-close") {
-      clearTimeout(previewTimer);
-      ++previewGeneration;
-      view.draft = null;
-      view.sheet = null;
-      view.dirty = false;
+      await leave();
       await load();
     }
     if (a === "ops-cert-approved") {
@@ -520,9 +550,7 @@ export function createCertificateWorkflow({
         revision: view.draft.revision,
         date: view.draft.operation.date,
       });
-      view.draft = null;
-      view.sheet = null;
-      view.dirty = false;
+      await leave();
       await refresh();
       await load();
       state.message = uiText("Certificado emitido. El PDF está disponible en Certificaciones.");
@@ -541,6 +569,7 @@ export function createCertificateWorkflow({
   return {
     view,
     load,
+    leave,
     markup,
     contracts,
     overview,

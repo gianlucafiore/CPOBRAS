@@ -17,7 +17,12 @@ pub(crate) fn calculate_price_definition(
     db: tauri::State<'_, Db>,
     estimate_id: Uuid,
     definition: PriceDefinition,
+    external_direct: Option<String>,
 ) -> Result<PriceResult, String> {
+    // Preview a remote draft without consulting an unrelated local estimate.
+    if let Some(direct) = external_direct {
+        return definition.calculate(direct.parse().map_err(|_| "Costo directo inválido")?);
+    }
     let store = db.lock().map_err(|e| e.to_string())?;
     if store
         .get_estimate(estimate_id)

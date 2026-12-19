@@ -25,3 +25,27 @@ test('recovery refuses to overwrite a newer database revision',()=>{
  const s=setup(async()=>{});s.m.definition.rows=[{amount:'30'}];s.api.changed();const m={definition:{rows:[]},revision:3};
  const api=createPriceAutosave({state:s.state,model:m,invoke:async()=>assert.fail('must not overwrite'),window:s.window});api.bind({revision:3,definition:{rows:[]}},'budget',true);assert.equal(m.saveStatus,'conflict');assert.equal(m.definition.rows.length,0);assert.ok(m.recoveryDraft);
 });
+test('a local estimate and two P2P links with the same ID recover only their own price drafts', () => {
+ const {state, window, m, api, data} = setup(async () => assert.fail('unexpected save'));
+ m.definition.rows = [{amount:'10'}];
+ api.changed();
+ for (const [id, amount] of [['link-1','20'],['link-2','30']]) {
+   const remote = {definition:{rows:[]},revision:0,dirty:false};
+   const journal = createPriceAutosave({state:{...state,remoteProject:{id}},model:remote,window});
+   journal.bind({revision:0},'budget',true);
+   assert.deepEqual(remote.definition.rows, []);
+   remote.definition.rows.push({amount});
+   journal.changed();
+ }
+ assert.equal(data.size,3);
+ const recovered={definition:{rows:[]},revision:0,dirty:false};
+ const remote = createPriceAutosave({state:{...state,remoteProject:{id:'link-1'}},model:recovered,window});
+ remote.bind({revision:0},'budget',true);
+ assert.equal(recovered.saveStatus,'conflict');
+ assert.equal(recovered.dirty,false);
+ assert.deepEqual(recovered.definition.rows, []);
+ assert.equal(recovered.recoveryDraft.definition.rows[0].amount,'20');
+ remote.restore();
+ assert.equal(recovered.dirty,true);
+ assert.equal(recovered.definition.rows[0].amount,'20');
+});

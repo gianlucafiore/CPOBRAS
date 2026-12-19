@@ -1,3 +1,4 @@
+import { mayEdit } from "../services/collaboration.js";
 import { uiText, uiHtml, displayDate } from "../services/interface-language.js";
 import { e, dateToday } from "./helpers.js";
 import { dayNumber, dayISO, weekday, weekdayName } from "../services/calendar.js";
@@ -34,7 +35,7 @@ export function createCalendarPicker({ state, document }) {
       (_, i) => {
         const date = dayISO(start + i),
           entry = model.exceptions[date];
-        return `<button class="calendar-date ${date.slice(0, 7) !== model.month ? "other-month" : ""} ${weekday(date) >= 5 ? "weekend" : ""} ${entry ? (entry.working ? "exception-working" : "exception-off") : ""}" type="button" data-action="plan-calendar-toggle" data-date="${date}" aria-label="${uiHtml("Marcar")} ${date}" aria-pressed="${Boolean(entry)}" ${state.remoteProject ? "disabled" : ""} title="${e(entry?.description || date)}">${Number(date.slice(8))}</button>`;
+        return `<button class="calendar-date ${date.slice(0, 7) !== model.month ? "other-month" : ""} ${weekday(date) >= 5 ? "weekend" : ""} ${entry ? (entry.working ? "exception-working" : "exception-off") : ""}" type="button" data-action="plan-calendar-toggle" data-date="${date}" aria-label="${uiHtml("Marcar")} ${date}" aria-pressed="${Boolean(entry)}" ${!mayEdit(state, "planning") ? "disabled" : ""} title="${e(entry?.description || date)}">${Number(date.slice(8))}</button>`;
       },
     ).join(
       "",
@@ -43,7 +44,7 @@ export function createCalendarPicker({ state, document }) {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(
           ([date, item]) =>
-            `<div class="calendar-exception" data-calendar-entry="${date}"><strong>${displayDate(date)}</strong><label class="field"><span>${uiHtml("Descripción")}</span><input name="calendar-description:${date}" data-calendar-description="${date}" aria-label="${uiHtml("Descripción")} ${date}" value="${e(item.description)}" maxlength="500" ${state.remoteProject ? "disabled" : ""}></label><label class="calendar-working-label"><input type="checkbox" name="calendar-working:${date}" data-calendar-working="${date}" aria-label="${uiHtml("Laborable")} ${date}" ${item.working ? "checked" : ""} ${state.remoteProject ? "disabled" : ""}> ${uiHtml("Laborable")}</label><button type="button" class="btn tiny" data-action="plan-calendar-remove" data-date="${date}" aria-label="${uiHtml("Quitar")} ${date}" ${state.remoteProject ? "disabled" : ""}>×</button></div>`,
+            `<div class="calendar-exception" data-calendar-entry="${date}"><strong>${displayDate(date)}</strong><label class="field"><span>${uiHtml("Descripción")}</span><input name="calendar-description:${date}" data-calendar-description="${date}" aria-label="${uiHtml("Descripción")} ${date}" value="${e(item.description)}" maxlength="500" ${!mayEdit(state, "planning") ? "disabled" : ""}></label><label class="calendar-working-label"><input type="checkbox" name="calendar-working:${date}" data-calendar-working="${date}" aria-label="${uiHtml("Laborable")} ${date}" ${item.working ? "checked" : ""} ${!mayEdit(state, "planning") ? "disabled" : ""}> ${uiHtml("Laborable")}</label><button type="button" class="btn tiny" data-action="plan-calendar-remove" data-date="${date}" aria-label="${uiHtml("Quitar")} ${date}" ${!mayEdit(state, "planning") ? "disabled" : ""}>×</button></div>`,
         )
         .join("") ||
       ("<p>" + uiHtml("Sin fechas especiales. Seleccionalas en el calendario.") + "</p>")
@@ -66,7 +67,7 @@ export function createCalendarPicker({ state, document }) {
           String(y).padStart(4, "0") + "-" + String(m).padStart(2, "0");
     }
     if (a === "plan-calendar-toggle" || a === "plan-calendar-remove") {
-      if (state.remoteProject) throw new Error(uiText("Obra externa de solo lectura"));
+      if (!mayEdit(state, "planning")) throw new Error(uiText("Obra externa de solo lectura"));
       const date = button.dataset.date;
       dayNumber(date);
       if (model.exceptions[date]) delete model.exceptions[date];

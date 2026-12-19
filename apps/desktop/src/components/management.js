@@ -1,3 +1,5 @@
+import { mayEdit } from "../services/collaboration.js";
+import { sharedProfileFields } from "../services/section-access.js";
 import { localizedError, uiText, uiHtml } from "../services/interface-language.js";
 import { projectsWithProfileNames } from "../services/workspace.js";
 import { entityActions } from "./entity-actions.js";
@@ -134,7 +136,7 @@ const fields = {
   ],
 };
 export function createManagementWorkspace({
-  invoke,
+  invoke, live,
   state,
   lastWorkedEstimate,
   render,
@@ -179,7 +181,8 @@ export function createManagementWorkspace({
   };
   let profile = null;
   const currentProject = () => state.projects.find(project => project.id === state.projectId);
-  const activeProfile = () => state.view === "management" && !state.remoteProject && !currentProject()?.read_only &&
+  const activeProfile = () => state.view === "management" && profile?.editable &&
+    profile.subscription === (state.remoteProject?.id || null) &&
     profile?.projectId === state.projectId && model.editing === profile?.draft ? profile : null;
   const profileFields = fields.project_profile.map(([key]) => key);
   const trimmed = value => String(value ?? "").trim();
@@ -212,6 +215,7 @@ export function createManagementWorkspace({
   }
   function closeProfile() {
     cancelProfileTimer(profile);
+    if (profile?.editable) void live?.release("project_data");
     profile = null;
     model.editing = null;
   }
@@ -235,7 +239,18 @@ export function createManagementWorkspace({
     FormData,
     onLocationSaved: refresh,
     editProfile: async () => {
-      if (!(await refreshProjectProfile())) return;
+      const subscription = state.remoteProject?.id || null;
+      const editable = subscription ? mayEdit(state, "project_data") : !currentProject()?.read_only;
+      if (editable) await live?.acquire("project_data");
+      try {
+        if (!(await refreshProjectProfile())) {
+          if (editable) await live?.release("project_data");
+          return;
+        }
+      } catch (error) {
+        if (editable) await live?.release("project_data");
+        throw error;
+      }
       model.kind = "project_profile";
       model.records = visibleRecords();
       model.mode = "directories";
@@ -251,7 +266,7 @@ export function createManagementWorkspace({
         if (Array.isArray(type) && !type.some(([value]) => value === model.editing.attributes[key]))
           model.editing.attributes[key] = type[0][0];
       }
-      profile = { projectId: state.projectId, draft: model.editing, saved: structuredClone(model.editing), status: "idle", error: "", timer: null, flight: null };
+      profile = { subscription, editable, projectId: state.projectId, draft: model.editing, saved: structuredClone(model.editing), status: "idle", error: "", timer: null, flight: null };
     },
   });
   function profileInput(target) {
@@ -262,6 +277,7 @@ export function createManagementWorkspace({
     const field = name === "name" || name === "code" ? session.draft : session.draft.attributes;
     const key = field === session.draft ? name : name.slice(5);
     if (field !== session.draft && !(name.startsWith("attr-") && profileFields.includes(key))) return false;
+    if (session.subscription && name !== "name" && !sharedProfileFields.has(key)) return true;
     if ((field[key] ?? "") === value) return true;
     field[key] = value;
     cancelProfileTimer(session);
@@ -298,8 +314,16 @@ export function createManagementWorkspace({
             delete attributes.address_lookup_status;
             delete attributes.address_lookup_point;
           }
-          session.id ||= snapshot.id || window.crypto.randomUUID();
-          const saved = await invoke("save_management_record", { record: {
+          if (!session.subscription) session.id ||= snapshot.id || window.crypto.randomUUID();
+          const saved = session.subscription
+            ? await invoke("save_project_profile", {
+                projectId, id: session.saved.id || null, revision: session.saved.revision,
+                name: trimmed(snapshot.name),
+                attributes: Object.fromEntries([...sharedProfileFields]
+                  .filter(key => key === "status" || attributes[key] !== trimmed(session.saved.attributes?.[key]))
+                  .map(key => [key, attributes[key]])),
+              })
+            : await invoke("save_management_record", { record: {
             id: session.id, kind: "project_profile", name: trimmed(snapshot.name), code: trimmed(snapshot.code),
             revision: session.saved.revision, company_id: company() || snapshot.company_id || null,
             parent_id: snapshot.parent_id || null, project_id: projectId,
@@ -415,7 +439,7 @@ export function createManagementWorkspace({
       model.mode = "dashboard";
     if (scoped() && model.mode === "dashboard") {
       const last = lastWorkedEstimate();
-      return `<main class="feature-page"><div class="feature-toolbar"><h1>${uiHtml("Proyecto")}</h1>${last ? `<button class="btn primary" data-action="manage-dashboard-budget" data-id="${e(last.id)}">${uiHtml("Ir al presupuesto: {0}", [last.title])}</button>` : ""}<button class="btn primary" data-action="manage-dashboard-profile">${state.remoteProject ? uiHtml("Consultar ficha") : uiHtml("Editar proyecto")}</button>${state.remoteProject ? "" : entityActions("project",state.projectId,state.projects.find(p=>p.id===state.projectId)?.name||"obra")}</div>${dashboard.markup(model.catalogs)}</main>`;
+      return `<main class="feature-page"><div class="feature-toolbar"><h1>${uiHtml("Proyecto")}</h1>${last ? `<button class="btn primary" data-action="manage-dashboard-budget" data-id="${e(last.id)}">${uiHtml("Ir al presupuesto: {0}", [last.title])}</button>` : ""}<button class="btn primary" data-action="manage-dashboard-profile">${mayEdit(state, "project_data") ? uiHtml("Editar proyecto") : uiHtml("Consultar ficha")}</button>${state.remoteProject ? "" : entityActions("project",state.projectId,state.projects.find(p=>p.id===state.projectId)?.name||"obra")}</div>${dashboard.markup(model.catalogs)}</main>`;
     }
     return `<main class="feature-page"><div class="feature-toolbar">${scoped() ? ("<button class=\"btn\" data-action=\"manage-dashboard\">" + uiHtml("← Tablero de obra") + "</button>") : ""}<h1>${scoped() ? uiHtml("Datos de la obra") : organization() ? uiHtml("Directorios de {0}", [e(organization().name)]) : uiHtml("Directorios")}</h1>${select(
       uiText("Directorio"),
@@ -613,7 +637,13 @@ export function createManagementWorkspace({
     flushProfile,
     refreshProjectProfile,
     model,
-    afterRender: dashboard.afterRender,
+    afterRender() {
+      dashboard.afterRender();
+      if (activeProfile()) {
+        const rename = document.querySelector('[data-action="edit-project"]');
+        if (rename) rename.disabled = true;
+      }
+    },
     wheel: dashboard.wheel,
     pointerDown: dashboard.pointerDown,
     pointerMove: dashboard.pointerMove,

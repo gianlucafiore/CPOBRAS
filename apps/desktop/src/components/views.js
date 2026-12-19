@@ -1,5 +1,6 @@
 import { uiText, uiHtml, currentInterfaceLanguage } from "../services/interface-language.js";
 import { interfaceText } from "../services/interface-language.js";
+import { mayEdit } from "../services/collaboration.js";
 import {priceCostFactor,priceRowRate,priceRowLabel} from "../services/price-summary.js";
 import { budgetNumbering } from "../services/budget-numbering.js";
 import { entityActions } from "./entity-actions.js";
@@ -37,6 +38,11 @@ export function createViews({
   function chrome(content) {
     const t = message => e(interfaceText(state.language, message));
     const work = Boolean(state.projectId);
+    const accessLabel = state.live?.offline ? uiHtml("Sin conexión · Solo lectura")
+      : state.live?.active && state.live.editors?.length ? uiHtml("Edición compartida") : t("Solo lectura");
+    const access = `<span data-live-access>${accessLabel}</span>`;
+    const budgetAccess = currentEstimate()?.issued || (state.live?.active && !mayEdit(state, "budget"))
+      ? t("Solo lectura") : access;
     const sectionName = {workspace:"Presupuesto", planning:"Planificación", management:"Datos de la obra",
       operations:"Gestión de obra", "budget-tools":"Herramientas / exportar", "budget-printing":"Imprimir presupuesto",
       "price-determination":"Determinación de precio"}[state.view];
@@ -95,9 +101,9 @@ export function createViews({
       ${!work && ["projects","app-options"].includes(state.view) ? `<button class="btn" data-action="app-options-open">${t("Opciones")}</button>` : ""}
       ${
         work && currentEstimate()
-          ? `${state.remoteProject ? `<span class="status-pill">${t(currentEstimate().issued ? "● Emitido" : "● En elaboración")} · ${t("Solo lectura")}</span>` : `<select class="status-pill ${currentEstimate().issued ? "issued" : ""}" name="estimate-status" aria-label="${t("Estado del presupuesto")}"><option value="draft" ${!currentEstimate().issued ? "selected" : ""}>${t("● En elaboración")}</option><option value="issued" ${currentEstimate().issued ? "selected" : ""}>${t("● Emitido")}</option></select>`}
+          ? `${state.remoteProject ? `<span class="status-pill">${t(currentEstimate().issued ? "● Emitido" : "● En elaboración")} · ${budgetAccess}</span>` : `<select class="status-pill ${currentEstimate().issued ? "issued" : ""}" name="estimate-status" aria-label="${t("Estado del presupuesto")}"><option value="draft" ${!currentEstimate().issued ? "selected" : ""}>${t("● En elaboración")}</option><option value="issued" ${currentEstimate().issued ? "selected" : ""}>${t("● Emitido")}</option></select>`}
         <span class="total-head"><small>${state.view === "price-determination" && state.pricePreview?.dirty ? "VISTA PREVIA" : "TOTAL"}</small> ${e(currentEstimate()?.currency)} <strong>${state.view === "price-determination" && state.pricePreview ? (state.pricePreview.total == null ? "—" : money(state.pricePreview.total)) : state.totals?.pricing_error ? "—" : money(state.totals?.total)}</strong></span>`
-          : `<span class="connection">${t(state.remoteProject ? "Solo lectura · Obra externa" : "● SQLite local")}</span>`
+          : `<span class="connection">${state.remoteProject ? access : t("● SQLite local")}</span>`
       }</div>
     </header>
     <nav class="menu-bar" aria-label="${uiHtml("Navegación principal")}">
@@ -140,7 +146,13 @@ export function createViews({
       }<span class="grow"></span><span class="kbd-hint">${t("ESC cierra ventanas")}</span>
     </nav>
 
-    ${state.remoteProject ? `<div class="remote-context" role="status"><strong>${uiHtml("Obra externa de solo lectura")}</strong> · ${e(currentProject()?.organization_name)} ${uiHtml("· Copia recibida")} ${e(new Date(state.remoteProject.received_at * 1000).toLocaleString(currentInterfaceLanguage()))}${state.remoteProject.revoked ? uiHtml(" · Acceso revocado") : state.remoteProject.error ? uiHtml(" · Sin actualizar") : ""}${uiHtml(". Las modificaciones corresponden al propietario.")}</div>` : ""}
+    ${state.remoteProject ? `<div class="remote-context" role="status">
+      <strong>${uiHtml("Obra externa")} · ${access}</strong> · ${e(currentProject()?.organization_name)}
+      ${uiHtml("· Copia recibida")} ${e(new Date(state.remoteProject.received_at * 1000).toLocaleString(currentInterfaceLanguage()))}
+      ${state.remoteProject.revoked ? uiHtml(" · Acceso revocado") : state.remoteProject.error ? uiHtml(" · Sin actualizar") : ""}
+      ${mayEdit(state, "project_data") ? `<button type="button" class="btn tiny" data-action="edit-project" data-id="${e(state.projectId)}">${uiHtml("Cambiar nombre")}</button>` : ""}
+      <span data-live-presence></span>
+    </div>` : work ? `<span class="remote-context" data-live-presence></span>` : ""}
     <datalist id="unit-library">${state.units.map((unit) => `<option value="${e(unit.attributes.symbol || unit.code || unit.name)}">${e(unit.name)}</option>`).join("")}</datalist>
     ${helpBox(state.modal?.kind === "backups" ? "backups" : state.view === "management" && state.projectId ? "project-data" : state.view)}
     ${state.databaseError?`<div class="startup-error database-error" role="alert"><strong>${uiHtml("No se pudo cambiar la base de datos")}</strong><p>${e(state.databaseError)}</p></div>`:""}
@@ -364,7 +376,7 @@ export function createViews({
       inspector = "";
     if (state.view === "projects") {
       title = uiHtml("Obras");
-      subtitle = uiHtml("Obras propias y vinculadas. Las externas se consultan en modo de solo lectura.");
+      subtitle = uiHtml("Obras propias y vinculadas. El propietario define qué apartados podés consultar y editar.");
       action = btn(uiText("＋ Nueva obra"), "modal-project", "primary");
       headers = [uiHtml("OBRA"), uiHtml("ORGANIZACIÓN"), uiHtml("CLIENTE"), uiHtml("MONEDA"), ""];
       rows = state.projects
@@ -376,7 +388,7 @@ export function createViews({
       rows += (state.externalProjects || [])
         .map(
           (p) =>
-            `<tr class="external-project-row" data-searchable="${e([p.name, p.organization_name, p.client_name, p.owner].filter(Boolean).join(" ").toLowerCase())}"><td><strong>${e(p.name)}</strong> <span class="organization-badge external">${uiHtml("Externa · Solo lectura")}</span><small class="project-origin">${p.has_snapshot ? uiHtml("Última copia: {0}", [e(new Date(p.received_at * 1000).toLocaleString(currentInterfaceLanguage()))]) : uiHtml("Pendiente de recibir")}${p.revoked ? uiHtml(" · Acceso revocado") : p.error ? uiHtml(" · Sin actualizar") : ""}</small></td><td>${e(p.organization_name || "Origen pendiente")}<small class="project-origin">${uiHtml("Equipo propietario: {0}…", [p.owner?.slice(0, 12) || "—"])}</small></td><td>${e(p.client_name || "—")}</td><td>${e(p.currency ? String(p.currency).toUpperCase() : "—")}</td><td class="actions-cell"><button class="btn tiny primary" data-action="open-external-project" data-id="${e(p.id)}" ${p.has_snapshot ? "" : "disabled"}>${uiHtml("Abrir ›")}</button></td></tr>`,
+            `<tr class="external-project-row" data-searchable="${e([p.name, p.organization_name, p.client_name, p.owner].filter(Boolean).join(" ").toLowerCase())}"><td><strong>${e(p.name)}</strong> <span class="organization-badge external">${p.editors?.length && !p.revoked ? uiHtml("Externa · Con permiso de edición") : uiHtml("Externa · Solo lectura")}</span><small class="project-origin">${p.has_snapshot ? uiHtml("Última copia: {0}", [e(new Date(p.received_at * 1000).toLocaleString(currentInterfaceLanguage()))]) : uiHtml("Pendiente de recibir")}${p.revoked ? uiHtml(" · Acceso revocado") : p.error ? uiHtml(" · Sin actualizar") : ""}</small></td><td>${e(p.organization_name || "Origen pendiente")}<small class="project-origin">${uiHtml("Equipo propietario: {0}…", [p.owner?.slice(0, 12) || "—"])}</small></td><td>${e(p.client_name || "—")}</td><td>${e(p.currency ? String(p.currency).toUpperCase() : "—")}</td><td class="actions-cell"><button class="btn tiny primary" data-action="open-external-project" data-id="${e(p.id)}" ${p.has_snapshot ? "" : "disabled"}>${uiHtml("Abrir ›")}</button></td></tr>`,
         )
         .join("");
     } else if (state.view === "clients") {

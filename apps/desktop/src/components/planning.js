@@ -1,3 +1,4 @@
+import { mayEdit } from "../services/collaboration.js";
 import { appendSuggestedTasks, durationFromAcu } from "../services/ai-form-proposals.js";
 import { weekdayName } from "../services/calendar.js";
 import { displayDate, uiText, uiHtml } from "../services/interface-language.js";
@@ -22,6 +23,7 @@ import { money, numeric, percentageOf, sumDecimals } from "../decimal.js";
 
 export function createPlanningWorkspace({
   invoke,
+  live,
   state,
   render,
   document,
@@ -261,7 +263,7 @@ export function createPlanningWorkspace({
         .slice(0, 200)
         .map(
           (l) =>
-            `<div class="pert-source" draggable="${!state.remoteProject}" data-pert-line="${e(l.id)}"><span>${e(l.description)}</span><button class="btn tiny" data-action="plan-add-line" data-id="${e(l.id)}">${uiHtml("Añadir")}</button></div>`,
+            `<div class="pert-source" draggable="${mayEdit(state, "planning")}" data-pert-line="${e(l.id)}"><span>${e(l.description)}</span><button class="btn tiny" data-action="plan-add-line" data-id="${e(l.id)}">${uiHtml("Añadir")}</button></div>`,
         )
         .join("") || ("<p>" + uiHtml("No hay partidas disponibles.") + "</p>")
     }</div><p>${available.length} ${uiHtml("partidas disponibles")}</p></aside><section><div class="feature-toolbar"><p id="pert-instructions" role="status">${model.connectFrom ? uiHtml("Elegí la entrada de la tarea sucesora, o cancelá la conexión.") : uiHtml("Mové los nodos desde su cabecera. Arrastrá una salida hacia una entrada para conectar tareas (fin → inicio).")}</p><button class="btn ${model.erasing ? "primary" : ""}" data-action="plan-connect-cancel" aria-pressed="${Boolean(model.erasing)}">${model.erasing ? uiHtml("Listo") : uiHtml("Quitar")}</button>${model.erasing ? ("<button class=\"btn\" data-action=\"plan-erase-cancel\">" + uiHtml("Cancelar") + "</button><span>" + uiHtml("Tocá nodos o líneas para quitarlos. Listo guarda los cambios.") + "</span>") : ""}<button class="btn" data-action="plan-arrange">${uiHtml("Organizar nodos")}</button><div class="pert-camera" role="group" aria-label="${uiHtml("Vista del PERT")}"><button class="btn" data-action="plan-zoom-out" aria-label="${uiHtml("Alejar PERT")}">−</button><output data-pert-zoom>${Math.round(model.viewport.zoom * 100)} %</output><button class="btn" data-action="plan-zoom-in" aria-label="${uiHtml("Acercar PERT")}">+</button><button class="btn" data-action="plan-center">${uiHtml("Centrar / ver todo")}</button></div></div><div class="pert-scroll ${model.erasing ? "erasing" : ""}" data-pert-viewport aria-label="${uiHtml("Lienzo PERT, arrastrá el fondo para desplazar")}"><div class="pert-canvas" data-pert-canvas style="transform:translate(${model.viewport.x}px,${model.viewport.y}px) scale(${model.viewport.zoom})"><svg class="pert-connections" width="1" height="1" aria-label="${uiHtml("Conexiones de precedencia")}"><defs><marker id="pert-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#547387"/></marker></defs><g class="pert-edge-layer">${pertEdges(pos)}</g><path class="pert-wire-preview" hidden fill="none" stroke="#fb8a27" stroke-width="3"/></svg>${model.plan.tasks
@@ -285,7 +287,7 @@ export function createPlanningWorkspace({
     }
   }
   async function addLine(id, x = 35, y = 35) {
-    if (state.remoteProject || model.dirty) return;
+    if (!mayEdit(state, "planning") || model.dirty) return;
     const line = model.lines.find((l) => l.id === id);
     if (!line || Number(allocatedPercent(model.plan, id)) >= 100)
       throw new Error(uiText("La partida no está disponible o ya tiene una tarea."));
@@ -342,6 +344,12 @@ export function createPlanningWorkspace({
       ...state.resources.map((resource) => [resource.id, resource.description]),
       ...model.crews.map((crew) => [crew.id, crew.name]),
     ];
+    // A shared project may omit the owner’s global catalog and crews.
+    // Keep the selected IDs even when a label isn't in this copy.
+    if (state.remoteProject) {
+      for (const { resource_id: id } of task.assignments)
+        if (!resources.some(([key]) => key === id)) resources.push([id, id]);
+    }
     return `<div class="modal-overlay task-editor-overlay"><section class="dialog-shell task-editor-dialog" role="dialog" aria-modal="true" aria-label="${range ? e(title) : uiHtml("Editar tarea o hito")}"><form id="planning-task-form"><div class="dialog-header"><h2>${e(title)}</h2><button class="close-dialog" type="button" data-action="plan-cancel" aria-label="${uiHtml("Cerrar editor de tarea")}">×</button></div><div class="compact-editor-body">${range ? `<p class="gantt-selection-dates">${range.duration ? uiHtml("Tramo marcado: {0} → {1}", [displayDate(range.start), displayDate(range.finish)]) : uiHtml("Fecha del hito: {0}", [displayDate(range.start)])}</p>` : ""}<div class="task-basic-grid">${field(uiText("Nombre"), "name", task.name, "required")}${select(uiText("Tarea superior"), "parent_id", [["", uiText("Sin superior")], ...options(task.id)], task.parent_id)}${select(uiText("Partida presupuestaria"), "estimate_line_id", [["", uiText("Sin partida vinculada")], ...(model.lines || []).map((line) => [line.id, line.description])], task.estimate_line_id)}${field(uiText("Duración en días laborables (0 = hito)"), "duration_days", task.duration_days, 'type="number" min="0" max="36500" required')}${field(uiText("No iniciar antes de"), "not_before", task.not_before || "", 'type="date"')}${field(uiText("Fecha límite de finalización"), "finish_by", task.finish_by || "", 'type="date"')}${field(uiText("Costo previsto (se toma de la partida cuando hay vínculo)"), "budget", task.budget, 'type="number" min="0" step="any" required')}${field(uiText("Avance real %"), "actual_progress", task.actual_progress, ("type=\"number\" min=\"0\" max=\"100\" step=\"any\" readonly title=\"" + uiHtml("Se actualiza al emitir certificados en Gestión de obra") + "\""))}
 </div>${model.plan.segments?.[task.id] ? `<p class="segment-summary">${uiHtml("Tramo:")} ${numeric(taskPercent(model.plan, task.id))} %${task.estimate_line_id ? uiHtml(" · Cantidad: {0} {1}", [numeric(percentageOf(model.lines.find((l) => l.id === task.estimate_line_id)?.quantity || "0", taskPercent(model.plan, task.id))), e(model.lines.find((l) => l.id === task.estimate_line_id)?.unit || "")]) : ""}${uiHtml(". El costo se distribuye automáticamente.")}</p>` : ""}<details class="task-advanced" ${model.plan.presentation?.[task.id]?.estimates ? "open" : ""}><summary>${uiHtml("Estimación PERT (opcional)")}</summary><fieldset class="pert-estimates"><legend>${uiHtml("Estimación PERT (opcional)")}</legend><label><input type="checkbox" name="pert-estimated" ${task._pert || model.plan.presentation?.[task.id]?.estimates ? "checked" : ""}> ${uiHtml("Calcular duración con tres estimaciones")}</label><div class="form-grid">${["Optimista", "Probable", "Pesimista"].map((label, i) => field(label + " (días)", "pert-estimate-" + i, (task._pert || model.plan.presentation?.[task.id]?.estimates)?.[i] ?? task.duration_days, 'type="number" min="0" max="36500" step="1"')).join("")}</div><p>${uiHtml("Duración = (optimista + 4 × probable + pesimista) / 6, redondeada hacia arriba a días laborables.")}</p></fieldset></details><details class="task-advanced" ${task.predecessors.length ? "open" : ""}><summary>${uiHtml("Dependencias y desfases")}</summary>${task.predecessors
       .map(
@@ -478,6 +486,7 @@ export function createPlanningWorkspace({
     const projectId = model.projectId;
     await loadLines();
     if (state.view !== "planning" || model.projectId !== projectId) return;
+    await live?.acquire("planning");
     model.editing = {
       id: uuid(),
       name: range?.duration === 0 ? uiText("Nuevo hito") : uiText("Nueva tarea"),
@@ -679,6 +688,7 @@ export function createPlanningWorkspace({
           uiText("Guardá o cancelá la edición antes de dividir la tarea."),
         );
       }
+      if (!model.editing) await live?.acquire("planning");
       model.splitting = structuredClone(
         model.plan.tasks.find((t) => t.id === button.dataset.id),
       );
@@ -693,6 +703,7 @@ export function createPlanningWorkspace({
       )
         return;
       model.splitting = null;
+      await live?.release("planning");
       state.pageDirty = false;
       render();
       return;
@@ -713,15 +724,17 @@ export function createPlanningWorkspace({
       )
         return;
       model.editing = null;
+      await live?.release("planning");
       state.pageDirty = false;
     }
     if (
-      state.remoteProject &&
+      !mayEdit(state, "planning") &&
       ![
         "open-planning",
         "plan-view",
         "plan-edit",
         "plan-cancel",
+        "plan-erase-cancel",
         "plan-connect-cancel",
       ].includes(action)
     )
@@ -736,6 +749,7 @@ export function createPlanningWorkspace({
         return;
       model.tab = button.dataset.view;
       model.editing = null;
+      await live?.release("planning");
       state.pageDirty = false;
       model.connectFrom = null;
     }
@@ -777,9 +791,11 @@ export function createPlanningWorkspace({
       model.connectFrom = null;
       if (model.erasing) {
         await save();
+        await live?.release("planning");
         model.erasing = null;
         state.pageDirty = false;
-      } else if (!state.remoteProject) {
+      } else if (mayEdit(state, "planning")) {
+        await live?.acquire("planning");
         model.erasing = structuredClone(model.plan);
       }
       render();
@@ -787,6 +803,7 @@ export function createPlanningWorkspace({
     }
     if (action === "plan-erase-cancel") {
       model.plan = model.erasing || model.plan;
+      await live?.release("planning");
       model.erasing = null;
       model.dirty = false;
       state.pageDirty = false;
@@ -835,9 +852,10 @@ export function createPlanningWorkspace({
     if (action === "plan-new") await openNewTask();
     if (action === "plan-edit") {
       await loadLines();
-      model.editing = structuredClone(
-        model.plan.tasks.find((task) => task.id === button.dataset.id),
-      );
+      const task = model.plan.tasks.find((task) => task.id === button.dataset.id);
+      if (!task) return;
+      if (mayEdit(state, "planning")) await live?.acquire("planning");
+      model.editing = structuredClone(task);
     }
     if (action === "plan-cancel") {
       if (
@@ -846,6 +864,7 @@ export function createPlanningWorkspace({
       )
         return;
       model.editing = null;
+      await live?.release("planning");
       state.pageDirty = false;
     }
     if (action === "plan-delete") {
@@ -871,6 +890,7 @@ export function createPlanningWorkspace({
       );
       try {
         await save();
+        await live?.release("planning");
         model.editing = null;
       } catch (error) {
         model.plan = previous;
@@ -994,6 +1014,7 @@ export function createPlanningWorkspace({
       });
       try {
         await save();
+        await live?.release("planning");
         model.splitting = null;
         render();
       } catch (error) {
@@ -1046,6 +1067,7 @@ export function createPlanningWorkspace({
       else model.plan.tasks[index] = task;
       try {
         await save();
+        await live?.release("planning");
         model.editing = null;
         render();
       } catch (error) {
@@ -1090,7 +1112,7 @@ export function createPlanningWorkspace({
       };
       return;
     }
-    if (state.remoteProject || state.pageDirty) return;
+    if (!mayEdit(state, "planning") || state.pageDirty) return;
     const out = event.target.closest?.("[data-pert-out]");
     if (out) {
       const canvas = out.closest("[data-pert-canvas]");
@@ -1207,7 +1229,7 @@ export function createPlanningWorkspace({
   function dragStart(event) {
     const source = event.target.closest?.("[data-pert-line]");
     if (!source) return false;
-    if (state.remoteProject) {
+    if (!mayEdit(state, "planning")) {
       event.preventDefault();
       return true;
     }
@@ -1222,7 +1244,7 @@ export function createPlanningWorkspace({
     if (!event.dataTransfer?.types.includes("application/x-cpobras-pert-line"))
       return false;
     const canvas = event.target.closest?.("[data-pert-canvas]");
-    if (canvas && !state.remoteProject) {
+    if (canvas && mayEdit(state, "planning")) {
       event.preventDefault();
       canvas.classList.add("drop-section");
     }
@@ -1233,7 +1255,7 @@ export function createPlanningWorkspace({
       return false;
     event.preventDefault();
     const canvas = event.target.closest?.("[data-pert-canvas]");
-    if (canvas && !state.remoteProject) {
+    if (canvas && mayEdit(state, "planning")) {
       canvas.classList.remove("drop-section");
       const rect = document
           .querySelector("[data-pert-viewport]")

@@ -73,7 +73,7 @@ impl LocalStore {
             })
             .collect();
         if !remaining.is_empty() {
-            self.save_line_resources(estimate_id, line_id, &remaining)?;
+            self.save_estimate_resources_only(estimate_id, line_id, &remaining)?;
             return Ok(());
         }
         let tx = self
@@ -144,7 +144,7 @@ impl LocalStore {
                 unit_price: c.unit_price,
             })
             .collect::<Vec<_>>();
-        self.save_line_resources_checked(estimate_id, line_id, &inputs, Some(analysis_id))?;
+        self.save_line_resources_checked(estimate_id, line_id, &inputs, Some(analysis_id), false)?;
         Ok(())
     }
     pub fn save_line_resources(
@@ -153,7 +153,17 @@ impl LocalStore {
         line_id: Uuid,
         inputs: &[LineResourceInput],
     ) -> Result<Uuid> {
-        self.save_line_resources_checked(estimate_id, line_id, inputs, None)
+        self.save_line_resources_checked(estimate_id, line_id, inputs, None, true)
+    }
+    /// A project collaborator may edit the estimate but cannot change the owner's
+    /// catalog defaults. Removing or toggling a component also preserves defaults.
+    pub fn save_estimate_resources_only(
+        &mut self,
+        estimate_id: Uuid,
+        line_id: Uuid,
+        inputs: &[LineResourceInput],
+    ) -> Result<Uuid> {
+        self.save_line_resources_checked(estimate_id, line_id, inputs, None, false)
     }
     fn save_line_resources_checked(
         &mut self,
@@ -161,6 +171,7 @@ impl LocalStore {
         line_id: Uuid,
         inputs: &[LineResourceInput],
         expected: Option<Uuid>,
+        seed_catalog: bool,
     ) -> Result<Uuid> {
         if inputs.is_empty() || inputs.len() > 1000 {
             return Err(invalid("Agregá entre 1 y 1000 insumos"));
@@ -197,8 +208,10 @@ impl LocalStore {
                 crate::resource_productivity::parse_daily_output(value)?
             } else if let Some(old) = old_component {
                 old.daily_output
-            } else {
+            } else if seed_catalog {
                 self.resource_daily_output(input.resource_id)?
+            } else {
+                None
             };
             components.push(ResourcePriceSnapshot {
                 price_pending: input.price_pending,
@@ -285,7 +298,7 @@ impl LocalStore {
         }
         crate::estimate_resource_prices::synchronize(&tx, estimate_id, &prices)?;
         for (input, component) in inputs.iter().zip(&analysis.components) {
-            if input.daily_output.is_some() {
+            if seed_catalog && input.daily_output.is_some() {
                 if let Some(value) = component.daily_output {
                     crate::resource_productivity::seed_daily_output(
                         &tx,

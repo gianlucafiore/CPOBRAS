@@ -1,5 +1,6 @@
 import { uiText, uiHtml } from "../services/interface-language.js";
 import { permissionsFor, operationPermission } from "../services/remote-workspace.js";
+import { canReadAllOperations, mayPostOperation, operationResource } from "../services/operation-access.js";
 import { createSiteBook } from "./site-book.js";
 import { createCertificateWorkflow } from "./certificate-workflow.js";
 import { createQuotationWorkflow } from "./quotation-workflow.js";
@@ -114,6 +115,7 @@ const newLine = () => ({
 });
 export function createOperationsWorkspace({
   invoke,
+  live,
   state,
   render,
   document,
@@ -146,6 +148,7 @@ export function createOperationsWorkspace({
   };
   const book = createSiteBook({
     invoke,
+    live,
     state,
     model,
     render,
@@ -155,6 +158,7 @@ export function createOperationsWorkspace({
   });
   const certificates = createCertificateWorkflow({
     invoke,
+    live,
     state,
     model,
     render,
@@ -243,13 +247,13 @@ export function createOperationsWorkspace({
       advance: "0",
       discount: "0",
       retention_percent: "0",
-      index_series: "CAC",
+      index_series: state.remoteProject ? "" : "CAC",
       index_source: "",
-      index_period: dateToday().slice(0, 7),
+      index_period: state.remoteProject ? "" : dateToday().slice(0, 7),
       index_value: "0",
       base_period: "",
       target_period: "",
-      adjustment_weights: [{ series: "CAC", weight: "1" }],
+      adjustment_weights: state.remoteProject ? [] : [{ series: "CAC", weight: "1" }],
     };
   }
   const opts = (rows) => [
@@ -403,13 +407,15 @@ export function createOperationsWorkspace({
     read();
     if (!book.protect() || !(await certificates.protect()) || !(await quotations.protect()))
       return false;
-    if (!model.dirty) return true;
     if (
-      !window.confirm(
+      model.dirty && !window.confirm(
         uiText("Tenés un documento sin registrar. ¿Descartar el borrador y continuar?"),
       )
     )
       return false;
+    await book.leave();
+    await certificates.leave();
+    if (!model.dirty) return true;
     model.dirty = false;
     model.draft = null;
     return true;
@@ -484,16 +490,75 @@ export function createOperationsWorkspace({
       t.frequency || "weekly",
     )}${field(uiText("Tarifa por período / jornada / hora"), "contract:rate", t.rate || "0", 'type="number" min="0" step="any"')}${field(uiText("Tope total para tarifa fija o por tiempo"), "contract:ceiling", t.ceiling || "0", 'type="number" min="0" step="any"')}${field(uiText("Jornadas / horas estimadas por pago"), "contract:forecast_units", t.forecast_units || "1", 'type="number" min="0" step="any"')}${field(uiText("Inicio contratado"), "contract:start", t.start || "", 'type="date"')}${field(uiText("Fin contratado"), "contract:end", t.end || "", 'type="date"')}${field(uiText("Demora de pago (días)"), "contract:payment_delay_days", t.payment_delay_days || 0, 'type="number" min="0" max="365"')}${field(uiText("Recuperación de anticipo %"), "contract:advance_recovery_percent", t.advance_recovery_percent || "0", 'type="number" min="0" max="100" step="any"')}${field(uiText("Fondo de reparo %"), "contract:retention_percent", t.retention_percent || "0", 'type="number" min="0" max="100" step="any"')}</div><label><input name="contract:contributes_progress" type="checkbox" ${t.contributes_progress !== false ? "checked" : ""}> ${uiHtml("Este contrato aporta ejecución física (desmarcar apoyos, alquileres y servicios que no suman cantidades)")}</label></fieldset>`;
   }
+  const stockKinds = ["stock_opening", "receipt", "consumption", "return", "transfer"];
+  const activeResources = () => state.remoteProject
+    ? state.resources.filter(r => r.active !== false) : state.resources;
+  const projectWarehouses = () => model.warehouses.filter(w => w.project_id === model.projectId);
+  function retentionBalance(kind, source) {
+    return sumDecimals([
+      source.calculated?.retention || "0",
+      ...model.docs.filter(d => d.kind === kind && d.reference_id === source.id)
+        .map(d => "-" + d.amount),
+    ]);
+  }
+  function pendingLines(kind, source) {
+    const prior = model.docs.filter(d => d.kind === kind && d.reference_id === source.id)
+      .flatMap(d => d.lines);
+    return source.lines.map(line => {
+      const fulfilled = prior.filter(item => item.resource_id === line.resource_id &&
+        item.line_id === line.line_id && item.description === line.description);
+      const quantity = sumDecimals([line.quantity, ...fulfilled.map(item => "-" + item.quantity)]);
+      return { ...line, quantity };
+    }).filter(line => compareDecimals(line.quantity, "0") > 0);
+  }
+  function hasBalance(kind, source) {
+    if (kind.startsWith("retention_")) return compareDecimals(retentionBalance(kind, source), "0") > 0;
+    if (!["receipt", "service_receipt", "return"].includes(kind)) return true;
+    return pendingLines(kind, source).some(line => {
+      if (line.line_id && !state.remoteProject.data.budgets.some(b =>
+        b.document.lines.some(l => l.id === line.line_id))) return false;
+      if (!line.resource_id) return kind === "service_receipt";
+      return state.resources.some(r => r.id === line.resource_id && r.active !== false);
+    });
+  }
+  function sharedKinds() {
+    const area = operationPermission(model.tab);
+    return (operationGroups[model.tab] || []).filter(kind => {
+      if (!mayPostOperation(state, area, kind)) return false;
+      if (["purchase_order", "service_order", "subcontract", "payable"].includes(kind) &&
+          !model.partners.some(p => p.attributes?.person_primary !== "false")) return false;
+      if (stockKinds.includes(kind) && (!activeResources().length ||
+          projectWarehouses().length < (kind === "transfer" ? 2 : 1))) return false;
+      if (["consumption", "transfer"].includes(kind))
+        return model.stock.some(s => compareDecimals(s.quantity, "0") > 0);
+      const origin = {
+        receipt: "purchase_order", service_receipt: "service_order", return: "consumption",
+        retention_payable: "subcertificate", retention_receivable: "certificate",
+      }[kind];
+      return !origin || model.docs.some(d => d.kind === origin && hasBalance(kind, d));
+    });
+  }
+  function sharedToolbar() {
+    if (!state.remoteProject) return "";
+    const area = operationPermission(model.tab), kinds = sharedKinds();
+    if (!kinds.length) {
+      if (model.tab === "contracts" && mayPostOperation(state, area, "subcontract"))
+        return `<p class="context-help">${uiHtml("Para registrar un contrato, la obra compartida debe incluir una contraparte.")}</p>`;
+      return "";
+    }
+    return `<div class="work-toolbar">${select(
+      uiText("Tipo de documento"), "ops-kind", kinds.map(k => [k, operationNames[k]]), model.draft?.kind,
+    )}<button class="btn" data-action="ops-new" data-area="${area}" data-kind="${model.draft?.kind || kinds[0]}">${uiHtml("Nuevo documento")}</button></div>`;
+  }
+  function sharedEditor() {
+    if (!state.remoteProject || !model.draft) return "";
+    return `<div class="modal-overlay"><section class="dialog-shell wide" role="dialog" aria-modal="true" aria-label="${e(operationNames[model.draft.kind])}"><div class="dialog-header"><h2>${uiHtml("Nuevo documento")}</h2><button type="button" class="btn" data-action="ops-cancel-document">${uiHtml("Cancelar")}</button></div><div class="dialog-body">${formMarkup()}</div></section></div>`;
+  }
   function formMarkup() {
     const o = model.draft;
     if (!o) return "";
-    const stockKinds = [
-      "stock_opening",
-      "receipt",
-      "consumption",
-      "return",
-      "transfer",
-    ];
+    const guide = state.remoteProject && o.kind === "transfer" ? uiText("Elegí dos depósitos distintos de esta obra.") :
+      state.remoteProject && o.kind === "service_receipt" ? uiText("Elegí una orden de servicio de esta obra.") : guides[o.kind];
     const monetary = [
       "payable",
       "receivable",
@@ -518,7 +583,7 @@ export function createOperationsWorkspace({
           service_order: ["quote", "request"],
           subcontract: ["quote"],
           receipt: ["purchase_order"],
-          service_receipt: ["service_order", "subcontract"],
+          service_receipt: state.remoteProject ? ["service_order"] : ["service_order", "subcontract"],
           return: ["consumption"],
           subcertificate: ["subcontract"],
           adjustment: ["certificate", "subcertificate"],
@@ -535,9 +600,9 @@ export function createOperationsWorkspace({
           retention_payable: ["subcertificate"],
           retention_receivable: ["certificate"],
         }[o.kind] || [];
-      return allowed.includes(d.kind);
+      return allowed.includes(d.kind) && (!state.remoteProject || hasBalance(o.kind, d));
     });
-    return `<form id="operation-form" class="operations-form"><h3>${e(operationNames[o.kind])}</h3><p class="context-help">${uiHtml("{0} Los documentos registrados conservan su historial y no se sobrescriben.", [guides[o.kind]])}</p><div class="form-grid three">${field(uiText("Número / referencia"), "o:number", o.number, ["stock_opening", "subcontract", "quote", "rfq"].includes(o.kind) ? 'readonly placeholder="Automático al registrar"' : 'required maxlength="100"')}${field(uiText("Fecha"), "o:date", o.date, 'type="date" required')}${select(
+    return `<form id="operation-form" class="operations-form" data-kind="${e(o.kind)}" data-area="${operationPermission(model.tab)}"><h3>${e(operationNames[o.kind])}</h3><p class="context-help">${uiHtml("{0} Los documentos registrados conservan su historial y no se sobrescriben.", [guide])}</p><div class="form-grid three">${field(uiText("Número / referencia"), "o:number", o.number, ["stock_opening", "subcontract", "quote", "rfq"].includes(o.kind) ? 'readonly placeholder="Automático al registrar"' : 'required maxlength="100"')}${field(uiText("Fecha"), "o:date", o.date, 'type="date" required')}${select(
       uiText("Moneda"),
       "o:currency",
       [
@@ -547,9 +612,9 @@ export function createOperationsWorkspace({
       o.currency,
     )}${select(uiText("Contraparte"), "o:partner_id", [["", uiText("Comitente / sin contraparte")], ...model.partners.filter((p) => p.attributes?.person_primary !== "false" || p.id === o.partner_id).map((p) => [p.id, p.name + ((state.projects.find((x) => x.id === state.projectId)?.supplier_ids || []).includes(p.attributes?.person_id || p.id) ? " · Vinculado a la obra" : "")])], o.partner_id)}${available.length || ["rfq", "quote", "purchase_order", "service_order", "subcontract", "receipt", "service_receipt", "return", "subcertificate", "adjustment", "payable", "receivable", "payment", "collection", "advance_paid", "retention_payable", "retention_receivable"].includes(o.kind) ? select(uiText("Documento de origen"), "o:reference_id", [["", uiText("Sin origen")], ...available.map((d) => [d.id, `${operationNames[d.kind]} · ${d.number} · ${partnerName(d.partner_id)} · ${d.currency} ${money(d.amount)}`])], o.reference_id) : ""}${select(o.kind === "advance_received" ? uiText("Presupuesto / convenio del anticipo") : uiText("Presupuesto de referencia"), "o:estimate_id", [...(o.kind === "advance_received" ? [] : [["", "Sin vínculo"]]), ...model.estimates.filter((x) => o.kind === "advance_received" || x.id === model.estimateId || x.id === o.estimate_id).map((x) => [x.id, x.title + (x.issued ? " · Emitido" : " · Borrador")])], o.estimate_id)}</div>
  ${o.kind === "advance_received" ? field(uiText("Recuperación del anticipo % (opcional)"), "o:advance_percent", o.advance_percent ?? "", 'type="number" min="0" max="100" step="any"') + ("<p class=\"modal-help\">" + uiHtml("Vacío: conserva el porcentaje pactado; si todavía no existe, se calcula con el anticipo recibido y el total del presupuesto. El ingreso y el convenio se registran juntos.") + "</p>") : ""}
- ${o.kind === "payable" ? select(uiText("Alquiler / gasto mensual previsto (opcional)"), "rental-link", [["", uiText("Sin vínculo")], ...(model.report?.recurring_costs || []).filter((r) => r.currency === o.currency).map((r) => [rentalKey(r), `${r.description} · ${r.period_start} → ${r.period_end}`])], o.price_cost ? rentalKey(o.price_cost) : "") + ("<p class=\"modal-help\">" + uiHtml("Para un gasto mensual elegí su período y dejá Documento de origen sin vínculo. La factura reemplaza la previsión; registrá su pago por separado.") + "</p>") : ""}
+ ${o.kind === "payable" && !state.remoteProject ? select(uiText("Alquiler / gasto mensual previsto (opcional)"), "rental-link", [["", uiText("Sin vínculo")], ...(model.report?.recurring_costs || []).filter((r) => r.currency === o.currency).map((r) => [rentalKey(r), `${r.description} · ${r.period_start} → ${r.period_end}`])], o.price_cost ? rentalKey(o.price_cost) : "") + ("<p class=\"modal-help\">" + uiHtml("Para un gasto mensual elegí su período y dejá Documento de origen sin vínculo. La factura reemplaza la previsión; registrá su pago por separado.") + "</p>") : ""}
 
- ${stockKinds.includes(o.kind) ? `<div class="form-grid">${select(uiText("Depósito"), "o:warehouse_id", opts(model.warehouses.filter((w) => w.project_id === model.projectId)), o.warehouse_id)}${o.kind === "transfer" ? select(uiText("Depósito de destino"), "o:destination_id", [["", uiText("Seleccionar…")], ...model.warehouses.map((w) => [w.id, whName(w.id)])], o.destination_id) : ""}</div>` : ""}
+ ${stockKinds.includes(o.kind) ? `<div class="form-grid">${select(uiText("Depósito"), "o:warehouse_id", opts(projectWarehouses()), o.warehouse_id)}${o.kind === "transfer" ? select(uiText("Depósito de destino"), "o:destination_id", [["", uiText("Seleccionar…")], ...(state.remoteProject ? projectWarehouses() : model.warehouses).map((w) => [w.id, whName(w.id)])], o.destination_id) : ""}</div>` : ""}
  ${cert ? `<div class="form-grid three">${field(uiText("Inicio del período"), "o:period_start", o.period_start, 'type="date" required')}${field(uiText("Fin del período"), "o:period_end", o.period_end, 'type="date" required')}${field(uiText("Anticipo a descontar"), "o:advance", o.advance, 'type="number" min="0" step="any" required')}${field(uiText("Otros descuentos"), "o:discount", o.discount, 'type="number" min="0" step="any" required')}${field(uiText("Fondo de reparo %"), "o:retention_percent", o.retention_percent, 'type="number" min="0" max="100" step="any" required')}${field(uiText("Vencimiento"), "o:due_date", o.due_date, 'type="date" required')}</div>` : ""}
  ${o.kind === "payable" && model.partners.find((p) => p.id === o.partner_id)?.kind === "crew" ? `<div class="form-grid three">${field(uiText("Inicio de la liquidación"), "o:period_start", o.period_start, 'type="date" required')}${field(uiText("Fin de la liquidación"), "o:period_end", o.period_end, 'type="date" required')}${field(uiText("Anticipo a descontar del importe bruto"), "o:advance", o.advance || "0", 'type="number" min="0" step="any" required')}</div><p>${uiHtml("El importe ingresado es bruto; se descontará este anticipo para obtener el neto por pagar.")}</p>` : ""}
  ${o.kind === "subcontract" ? contractTerms(o) : ""}
@@ -620,7 +685,7 @@ export function createOperationsWorkspace({
                      l.attendance || "present",
                    )
                  : ""
-             }${select(uiText("Insumo (opcional)"), "resource_id", opts(state.resources), l.resource_id)}${select(uiText("Partida (opcional)"), "line_id", opts(model.lines.filter((line) => !line.archived || ["receipt", "service_receipt", "return"].includes(o.kind))), l.line_id)}${select(uiText("Centro de costos"), "center_id", opts(model.centers.filter((c) => !c.project_id || c.project_id === model.projectId)), l.center_id)}${field(uiText("Descripción del renglón"), "description", l.description, 'required maxlength="1000"')}${field(o.kind === "daily" ? uiText("Cantidad producida") : uiText("Cantidad del período / movimiento"), "quantity", l.quantity, 'type="number" min="0.000001" step="any" required')}${field(o.kind === "daily" ? uiText("Costo por hora") : uiText("Precio unitario"), "unit_price", l.unit_price, 'type="number" min="0" step="any" required')}${o.kind === "daily" ? field(uiText("Horas trabajadas / equipo"), "hours", l.hours, 'type="number" min="0" step="any" required') : ""}</div><button type="button" class="btn" data-action="ops-remove-line" data-index="${i}">${uiHtml("Quitar renglón")}</button></fieldset>`,
+             }${select(stockKinds.includes(o.kind) ? uiText("Insumo") : uiText("Insumo (opcional)"), "resource_id", opts(activeResources()), l.resource_id)}${select(uiText("Partida (opcional)"), "line_id", opts(model.lines.filter((line) => !line.archived || ["receipt", "service_receipt", "return"].includes(o.kind))), l.line_id)}${select(uiText("Centro de costos"), "center_id", opts(model.centers.filter((c) => !c.project_id || c.project_id === model.projectId)), l.center_id)}${field(uiText("Descripción del renglón"), "description", l.description, 'required maxlength="1000"')}${field(o.kind === "daily" ? uiText("Cantidad producida") : uiText("Cantidad del período / movimiento"), "quantity", l.quantity, 'type="number" min="0.000001" step="any" required')}${field(o.kind === "daily" ? uiText("Costo por hora") : uiText("Precio unitario"), "unit_price", l.unit_price, 'type="number" min="0" step="any" required')}${o.kind === "daily" ? field(uiText("Horas trabajadas / equipo"), "hours", l.hours, 'type="number" min="0" step="any" required') : ""}</div><button type="button" class="btn" data-action="ops-remove-line" data-index="${i}">${uiHtml("Quitar renglón")}</button></fieldset>`,
          )
          .join("")}`
      : ""
@@ -1111,10 +1176,10 @@ export function createOperationsWorkspace({
         ([key, name]) =>
           `<button class="btn ${model.tab === key ? "primary" : ""}" aria-current="${model.tab === key ? "page" : "false"}" data-action="ops-tab" data-tab="${key}">${name}</button>`,
       )
-      .join("")}</nav>${
+      .join("")}</nav>${sharedToolbar()}${
       ["finance", "dashboard"].includes(model.tab)
         ? `<div class="work-toolbar">${
-            model.tab === "finance"
+            model.tab === "finance" && !state.remoteProject
               ? select(
                   uiText("Tipo de documento"),
                   "ops-kind",
@@ -1134,7 +1199,7 @@ export function createOperationsWorkspace({
                   model.draft?.kind,
                 )
               : ""
-          }${model.tab === "finance" ? ("<button class=\"btn\" data-action=\"ops-new\">" + uiHtml("Nuevo documento") + "</button>") : ""}${select(
+          }${model.tab === "finance" && !state.remoteProject ? ("<button class=\"btn\" data-action=\"ops-new\">" + uiHtml("Nuevo documento") + "</button>") : ""}${select(
             uiText("Contenido del informe"),
             "ops-report-scope",
             [
@@ -1151,7 +1216,7 @@ export function createOperationsWorkspace({
             model.exportScope || "summary",
           )}<button class="btn" data-action="ops-export" data-format="xlsx">${uiHtml("Informe Excel")}</button><button class="btn" data-action="ops-export" data-format="pdf">${uiHtml("Informe PDF")}</button></div>`
         : ""
-    }${(model.tab !== "finance" || !model.report?.financial_projection) && model.report?.alerts.map((a) => `<p class="operations-alert">${uiHtml(a)}</p>`).join("") || ""}${model.tab === "dashboard" ? dashboard() : !model.projectId ? ("<p>" + uiHtml("Seleccioná una obra para comenzar.") + "</p>") : `${model.tab === "purchases" ? quotations.markup() : model.tab === "contracts" ? quotations.markup() + certificates.contracts() : model.tab === "production" ? book.markup() : model.tab === "finance" ? `<div class="feature-toolbar">${field(uiText("Consultar al"), "ops-asof", model.asOf, 'type="date" required')}<button class="btn" data-action="ops-refresh">${uiHtml("Actualizar")}</button></div>` + `<div class="finance-certification-grid">${financeDashboard()}${certificates.overview({compact:true})}</div>` + cashSettings() + finances() + certificates.editors() : model.tab === "certificates" ? certificates.markup() : summary(model.report)}${state.remoteProject || (!["finance"].includes(model.tab) && model.draft?.kind !== "stock_opening") ? "" : model.draft?.kind === "stock_opening" ? `<section class="workflow-editor compact-editor stock-opening-editor" role="dialog" aria-modal="true" aria-label="${uiHtml("Declarar acopio existente")}"><button class="btn" data-action="ops-stock-close">${uiHtml("Cancelar")}</button>${formMarkup()}</section>` : formMarkup()}`}${detail()}</section>`;
+    }${(model.tab !== "finance" || !model.report?.financial_projection) && model.report?.alerts.map((a) => `<p class="operations-alert">${uiHtml(a)}</p>`).join("") || ""}${model.tab === "dashboard" ? dashboard() : !model.projectId ? ("<p>" + uiHtml("Seleccioná una obra para comenzar.") + "</p>") : `${model.tab === "purchases" ? quotations.markup() : model.tab === "contracts" ? quotations.markup() + certificates.contracts() : model.tab === "production" ? book.markup() : model.tab === "finance" ? `<div class="feature-toolbar">${field(uiText("Consultar al"), "ops-asof", model.asOf, 'type="date" required')}<button class="btn" data-action="ops-refresh">${uiHtml("Actualizar")}</button></div>` + `<div class="finance-certification-grid">${financeDashboard()}${certificates.overview({compact:true})}</div>` + cashSettings() + finances() + certificates.editors() : model.tab === "certificates" ? certificates.markup() : summary(model.report)}${state.remoteProject || (!["finance"].includes(model.tab) && model.draft?.kind !== "stock_opening") ? "" : model.draft?.kind === "stock_opening" ? `<section class="workflow-editor compact-editor stock-opening-editor" role="dialog" aria-modal="true" aria-label="${uiHtml("Declarar acopio existente")}"><button class="btn" data-action="ops-stock-close">${uiHtml("Cancelar")}</button>${formMarkup()}</section>` : formMarkup()}`}${canReadAllOperations(state) && ["purchases", "contracts"].includes(model.tab) ? `<details><summary>${uiHtml("Historial de documentos")}</summary>${documentRows()}</details>` : ""}${sharedEditor()}${detail()}</section>`;
   }
   async function act(button) {
     const a = button.dataset.action;
@@ -1188,8 +1253,8 @@ export function createOperationsWorkspace({
     if (a === "open-operations") {
       if (state.view === "operations" && !(await protect())) return;
       if (!state.projectId) throw new Error(uiText("Abrí una obra desde Inicio"));
+      const sameProject = state.view === "operations" && model.projectId === state.projectId;
       model.projectId = state.projectId;
-      if (state.remoteProject && !permissionsFor(state)[operationPermission(model.tab)]) model.tab=["purchases","contracts","production","certificates","finance"].find(t=>permissionsFor(state)[operationPermission(t)]) || "finance";
       model.projectName =
         state.projects.find((p) => p.id === state.projectId)?.name || "Obra";
       model.estimateId = state.estimateId || "";
@@ -1216,8 +1281,11 @@ export function createOperationsWorkspace({
         (c) => !c.project_id || c.project_id === model.projectId,
       );
       if (state.remoteProject) {
-        const p = state.remoteProject.data.permissions || {};
-        model.tab = p.operations === false ? "finance" : "dashboard";
+        const p = permissionsFor(state);
+        if (!sameProject || !p[operationPermission(model.tab)]) {
+          model.tab = ["dashboard", "purchases", "contracts", "production", "certificates", "finance"]
+            .find(t => p[operationPermission(t)]) || "dashboard";
+        }
         model.asOf = state.remoteProject.data.as_of || model.asOf;
         model.draft = null;
         model.exportScope = p.accounting === false ? "production" : "summary";
@@ -1226,7 +1294,7 @@ export function createOperationsWorkspace({
       await certificates.load();
       await quotations.load();
       if (model.tab === "production") await book.load();
-      if (model.tab === "finance")
+      if (model.tab === "finance" && !state.remoteProject)
         model.draft ||= draft(operationGroups[model.tab][0]);
       state.view = "operations";
       render();
@@ -1252,7 +1320,7 @@ export function createOperationsWorkspace({
       if (!(await protect())) return;
       model.tab = button.dataset.tab;
       model.draft =
-        model.tab === "finance" ? draft(operationGroups.finance[0]) : null;
+        model.tab === "finance" && !state.remoteProject ? draft(operationGroups.finance[0]) : null;
       model.dirty = false;
       await refresh();
       {
@@ -1297,12 +1365,17 @@ export function createOperationsWorkspace({
       if (!(await protect())) return;
       model.draft = draft(button.dataset.kind);model.dirty=false;
     }
-    if (a === "ops-new") {
+    if (a === "ops-cancel-document") {
       if (!(await protect())) return;
-      model.draft = draft(
-        document.querySelector('[name="ops-kind"]')?.value ||
-          operationGroups[model.tab][0],
-      );
+      model.draft = null;
+    }
+    if (a === "ops-new") {
+      const kind = document.querySelector('[name="ops-kind"]')?.value || operationGroups[model.tab]?.[0];
+      if (state.remoteProject && !sharedKinds().includes(kind)) return;
+      if (!(await protect())) return;
+      model.draft = draft(kind);
+      if (state.remoteProject && stockKinds.includes(kind))
+        model.draft.warehouse_id = projectWarehouses()[0].id;
       model.dirty = false;
     }
     if (a === "ops-add-extra") {
@@ -1405,6 +1478,11 @@ export function createOperationsWorkspace({
       return;
     }
     if (name === "ops-kind") {
+      if (state.remoteProject) {
+        const button = document.querySelector('[data-action="ops-new"]');
+        if (button && sharedKinds().includes(target.value)) button.dataset.kind = target.value;
+        return;
+      }
       if (!(await protect())) {
         render();
         return;
@@ -1454,35 +1532,10 @@ export function createOperationsWorkspace({
                 archived: true,
               });
           }
-        o.amount = r.amount;
+        o.amount = state.remoteProject && o.kind.startsWith("retention_")
+          ? retentionBalance(o.kind, r) : r.amount;
         if (["receipt", "service_receipt", "return"].includes(o.kind)) {
-          o.lines = o.lines
-            .map((l) => {
-              const prior = model.docs
-                .filter((p) => p.kind === o.kind && p.reference_id === r.id)
-                .flatMap((p) => p.lines)
-                .filter(
-                  (x) =>
-                    x.resource_id === l.resource_id &&
-                    x.line_id === l.line_id &&
-                    x.description === l.description,
-                );
-              const decimalSubtract = (a, values) => {
-                const value = sumDecimals([
-                  a,
-                  ...values.map((b) => "-" + String(b)),
-                ]);
-                return value.startsWith("-") ? "0" : value;
-              };
-              return {
-                ...l,
-                quantity: decimalSubtract(
-                  l.quantity,
-                  prior.map((x) => x.quantity),
-                ),
-              };
-            })
-            .filter((l) => l.quantity !== "0");
+          o.lines = pendingLines(o.kind, r);
         }
         o.notes = `Origen: ${operationNames[r.kind]} ${r.number}`;
         if (o.kind === "return") o.warehouse_id = r.warehouse_id;
@@ -1608,13 +1661,18 @@ export function createOperationsWorkspace({
       return;
     }
     read();
+    if (state.remoteProject && (
+      form.id !== "operation-form" || !model.draft || !sharedKinds().includes(model.draft.kind) ||
+      operationResource(state, { operation: model.draft }) !== operationPermission(model.tab)
+    )) throw new Error(uiText("La obra externa es de solo lectura."));
     const fundKinds=["payment","collection","advance_received","advance_paid","direct_payment","fund_contribution","fund_reimbursement"];
     let proof=null;const file=form.querySelector('[name="fund-proof"]')?.files?.[0];
     if(file){if(file.size>10*1024*1024)throw new Error(uiText("Máximo 10 MB por comprobante"));proof={name:file.name,content:[...new Uint8Array(await file.arrayBuffer())]};}
     const saved = fundKinds.includes(model.draft.kind) ? await invoke("register_fund_movement",{operation:model.draft,proof}) : await invoke("post_operation", { operation: model.draft });
     model.dirty = false;
-    model.draft = model.tab === "finance" ? draft(saved.kind) : null;
+    model.draft = model.tab === "finance" && !state.remoteProject ? draft(saved.kind) : null;
     await refresh();
+    if (state.remoteProject && ["purchases", "contracts"].includes(model.tab)) await quotations.load();
     model.detail = saved;
     model.detailFiles = proof ? await invoke("list_operation_files",{projectId:model.projectId,documentId:saved.id}) : [];
     render();
@@ -1629,6 +1687,11 @@ export function createOperationsWorkspace({
     }
   }
   function keyDown(evt) {
+    if (state.remoteProject && state.view === "operations" && evt.key === "Escape" && model.draft) {
+      evt.preventDefault();
+      document.querySelector('[data-action="ops-cancel-document"]')?.click();
+      return true;
+    }
     if (state.view === "operations" && evt.key === "Escape" && certificates.view.draft) {
       evt.preventDefault();
       document.querySelector('[data-action="ops-cert-close"]')?.click();

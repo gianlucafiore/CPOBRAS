@@ -1,5 +1,9 @@
 import { uiText } from "./interface-language.js";
 import { multiplyDecimals, sumDecimals } from "../decimal.js";
+import { remoteCertificateActionAllowed, remoteCertificateFormAllowed } from "./certificate-access.js";
+import { remoteOperationActionAllowed, remoteOperationFormAllowed } from "./operation-access.js";
+import { editableAction, editableDialog, mayEdit } from "./collaboration.js";
+import { remoteSectionActionAllowed, remoteSectionFormAllowed } from "./section-access.js";
 export const permissionLabels = {
   budget: "Presupuesto",
   price: "Determinación de precio",
@@ -24,9 +28,10 @@ export const operationPermission = tab => ({purchases:"materials",contracts:"sub
 export const mayRead = (state, key) =>
   !state.remoteProject || permissionsFor(state)[key];
 const clone = (value) => structuredClone(value);
-export function createRemoteInvoke(nativeInvoke, state) {
+export function createRemoteInvoke(nativeInvoke, state, live) {
   return async function invoke(command, args = {}) {
     const remote = state.remoteProject;
+    if (live?.handles(command, args)) return live.apply(command, args);
     if (!remote) return nativeInvoke(command, args);
     const d = remote.data,
       p = permissionsFor(state);
@@ -49,19 +54,23 @@ export function createRemoteInvoke(nativeInvoke, state) {
         case "list_index_points":return [];
         case "get_adjustment_agreement":requirePermission("price");return budget().adjustment_agreement||{revision:0,definition:null};
         case "certification_overview":return budget().certification_overview||[];
-        case "pending_adjustment_differences":return [];
-        case "list_certificate_drafts":return [];
-        case "available_progress":return [];
+        case "pending_adjustment_differences":
+        case "list_certificate_drafts":
+        case "available_progress": {
+          if (!mayEdit(state, "certificates") || !(args.estimateId || state.estimateId)) return [];
+          const key = command === "list_certificate_drafts" ? "certificate_drafts" : command;
+          return budget()[key] || [];
+        }
         case "list_quotation_requests":return d.quotation_requests||[];
         case "list_quote_responses":return (d.quotation_responses||[]).filter(r=>r.request_id===args.requestId);
         case "list_quote_files":return [];
         case "award_balances":return [];
         case "list_supplier_orders":return args.kind==='material'?d.material_orders||[]:d.work_orders||[];
         case "list_site_entries":{requirePermission('site_book');const rows=d.site_book||[],page=Math.min(args.page||0,Math.max(0,Math.ceil(rows.length/30)-1));return {entries:rows.slice(page*30,page*30+30),total:rows.length,page};}
-        case "print_site_entries":{requirePermission('site_book');return (d.site_book||[]).filter(r=>(!args.from||r.created_at.slice(0,10)>=args.from)&&(!args.to||r.created_at.slice(0,10)<=args.to)&&(!args.first||r.number>=args.first)&&(!args.last||r.number<=args.last)).slice().reverse();}
+        case "print_site_entries":{requirePermission('site_book');return (d.site_book||[]).filter(r=>r.confirmed_at&&(!args.from||r.created_at.slice(0,10)>=args.from)&&(!args.to||r.created_at.slice(0,10)<=args.to)&&(!args.first||r.number>=args.first)&&(!args.last||r.number<=args.last)).slice().reverse();}
         case "issued_certificate_sheet":{const sheet=d.budgets.flatMap(b=>b.certificate_sheets||[]).find(s=>s.operation.id===args.id);if(!sheet)throw new Error(uiText("El propietario no incluyó este certificado en la copia compartida"));requirePermission(sheet.operation.kind === "subcertificate" ? "subcontracts" : "certificates");return sheet;}
         case "list_project_estimates":
-          return d.budgets.map((b) => b.estimate);
+          return d.budgets.map(({ estimate }) => ({ ...estimate, currency: estimate.currency?.toUpperCase() }));
         case "get_estimate_metadata":return p.budget?(budget().metadata||{}):{};
         case "list_measured_lines":return p.budget?(budget().measured_line_ids||[]):[];
         case "list_project_attachments":return [];
@@ -91,6 +100,7 @@ export function createRemoteInvoke(nativeInvoke, state) {
         case "calculate_price_definition":
           requirePermission("price");
           return budget().pricing.calculation;
+        case "list_budget_templates":
         case "list_price_templates":
           return [];
         case "get_estimate_resource_prices":
@@ -116,7 +126,10 @@ export function createRemoteInvoke(nativeInvoke, state) {
         case "list_takeoffs":
           return budget().document.takeoffs.filter(
             (t) => t.line_id === args.lineId,
-          );
+          ).map(t => ({
+            ...t,
+            quantity: [t.factor, t.length, t.width, t.height, t.sign].reduce(multiplyDecimals),
+          }));
         case "get_project_plan":
           requirePermission("planning");
           return d.planning;
@@ -196,6 +209,7 @@ export function createRemoteInvoke(nativeInvoke, state) {
         case "list_analyses":
           return p.resources
             ? d.budgets
+                .filter(b => b.estimate.currency?.toUpperCase() === "ARS")
                 .flatMap((b) => b.document.line_analyses || [])
                 .map((a) => ({
                   ...a,
@@ -223,6 +237,13 @@ export function createRemoteInvoke(nativeInvoke, state) {
       ].includes(command)
     )
       return nativeInvoke(command, args);
+    if (command === "calculate_price_definition" && mayEdit(state, "price")) {
+      requirePermission("price");
+      return nativeInvoke(command, {
+        estimateId: args.estimateId, definition: args.definition,
+        externalDirect: String(budget().pricing.direct),
+      });
+    }
     if (command === "calculate_schedule") {
       requirePermission("planning");
       return nativeInvoke(command, args);
@@ -234,6 +255,7 @@ const viewActions = new Set(["memory-preview",
   "agreement-open", "agreement-close", "plan-overview-refresh", "plan-finance-conditions",
   "go-home",
   "open-workspace",
+  "budget-tools-back",
   "open-price-determination",
   "open-operations",
   "open-planning",
@@ -300,6 +322,8 @@ export function remoteActionAllowed(state, button) {
   if (!state.remoteProject) return true;
   const a = button.dataset.action;
   if (a === "close-modal" && state.modal?.kind === "budget-lines-pdf") return true;
+  if (editableAction(state, a) || remoteSectionActionAllowed(state, button) ||
+      remoteOperationActionAllowed(state, button) || remoteCertificateActionAllowed(state, button)) return true;
   if (!viewActions.has(a)) return false;
   const p = permissionsFor(state);
   if (["ops-cert-contract","ops-cert-contract-close"].includes(a) && !p.subcontracts) return false;
@@ -329,6 +353,10 @@ export function remoteActionAllowed(state, button) {
     return false;
   return true;
 }
+function editableProjectField(state, field) {
+  return editableDialog(state, field) || remoteSectionFormAllowed(state, field) ||
+    remoteOperationFormAllowed(state, field) || remoteCertificateFormAllowed(state, field);
+}
 export function protectRemoteControls(root, state) {
   if (!state.remoteProject) return;
   const p = permissionsFor(state);
@@ -343,11 +371,13 @@ export function protectRemoteControls(root, state) {
   for (const title of root.querySelectorAll(
     "#management-form h2,#planning-task-form h2",
   ))
-    title.textContent = title.textContent.replace(/^Editar/, "Consultar");
+    if (!mayEdit(state, title.closest("#planning-task-form") ? "planning" : "project_data"))
+      title.textContent = title.textContent.replace(/^Editar/, "Consultar");
   for (const field of root.querySelectorAll(
     "main input,main textarea,main select,.operations-page input,.operations-page textarea,.operations-page select",
   )) {
     const allowed =
+      editableProjectField(state, field) ||
       field.matches("[data-search]") ||
       [
         "planning-baseline",
@@ -372,9 +402,12 @@ export function protectRemoteControls(root, state) {
         option.hidden = true;
     }
   for (const submit of root.querySelectorAll("form button[type=submit]"))
-    if (state.view !== "budget-printing" && !(p.budget && submit.form?.id === "budget-lines-pdf-form")) submit.disabled = true;
+    if (state.view !== "budget-printing" && !(p.budget && submit.form?.id === "budget-lines-pdf-form")
+        && !editableProjectField(state, submit)) submit.disabled = true;
   for (const node of root.querySelectorAll("[draggable=true]"))
-    node.draggable = false;
+    if (!(node.matches(".line-drag-handle,.section-drag-handle") && mayEdit(state, "budget")) &&
+        !(node.matches("[data-price-drag]") && mayEdit(state, "price")) &&
+        !(node.matches("[data-pert-line]") && mayEdit(state, "planning"))) node.draggable = false;
   if (!p.accounting)
     root
       .querySelectorAll("[data-action=ops-tab][data-tab=finance]")

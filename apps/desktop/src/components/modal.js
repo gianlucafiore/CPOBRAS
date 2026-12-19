@@ -1,4 +1,5 @@
 import { uiText, uiHtml, currentInterfaceLanguage } from "../services/interface-language.js";
+import { mayEdit } from "../services/collaboration.js";
 import {dailyOutputField} from "./resource-productivity.js";
 import { resourcePicker } from "./resource-picker.js";
 import { budgetLinePdfDialog } from "./budget-line-export.js";
@@ -61,6 +62,9 @@ export function createModalRenderer({
       body =
         field(uiText("Nombre / razón social"), "clientName", "", "required autofocus") +
         field(uiText("CUIT (opcional)"), "cuit");
+    } else if (kind === "project" && state.remoteProject) {
+      title = "Editar obra";
+      body = field(uiText("Nombre de la obra"), "projectName", item.name, "required");
     } else if (kind === "project") {
       title = item.id ? "Editar obra" : "Nueva obra";
       body =
@@ -139,16 +143,17 @@ export function createModalRenderer({
         );
     } else if (kind === "line") {
       title = item.id ? "Editar partida" : "Agregar partida";
+      const lockCost = item.analysis_id && !mayEdit(state, "resources");
       body =
         field(uiText("Descripción"), "description", item.description, "required") +
-        `<div class="form-grid three">${field(uiText("Unidad"), "unit", item.unit || "m²", "required")}${field(uiText("Cantidad"), "quantity", item.quantity ?? 1, 'type="number" min="0" step="any" required')}${field(uiText("Precio unitario"), "unitCost", item.unit_cost ?? 0, 'type="number" min="0" step="any" required')}</div>` +
+        `<div class="form-grid three">${field(uiText("Unidad"), "unit", item.unit || "m²", lockCost ? "readonly" : "required")}${field(uiText("Cantidad"), "quantity", item.quantity ?? 1, 'type="number" min="0" step="any" required')}${field(uiText("Precio unitario"), "unitCost", item.unit_cost ?? 0, lockCost ? "readonly" : 'type="number" min="0" step="any" required')}</div>` +
         select(
           uiText("Rubro"),
           "sectionId",
           sectionOptions,
-          state.assignments[item.id] || state.selectedSectionId || "",
+          (item.id ? state.assignments[item.id] : state.selectedSectionId) || "",
         ) +
-        (item.analysis_id
+        (item.analysis_id && !lockCost
           ? `<p class="modal-help">${uiHtml("Si cambiás manualmente el precio o la unidad, esta partida pasa a precio manual. Su composición anterior se conserva sin alterar otras partidas.")}</p>`
           : "");
     } else if (kind === "from-acu") {

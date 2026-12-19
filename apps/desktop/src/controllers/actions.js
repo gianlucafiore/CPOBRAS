@@ -1,6 +1,6 @@
 import { uiText } from "../services/interface-language.js";
 import { e, dateToday, kindName, kindBadge, field, select, btn } from "../components/helpers.js";
-export function createActions({ invoke, state, currentProject, currentEstimate, currentLine, editable, projectName, clientName, loadCollections, loadEstimates, loadEstimate, loadPanel, openProject, openEstimate, reloadCatalog, refreshResource, refreshAnalysis, refreshProjectProfile, render, renderSelection = render, openModal, closeModal, document, window, FormData }) {
+export function createActions({ invoke, live, state, currentProject, currentEstimate, currentLine, editable, projectName, clientName, loadCollections, loadEstimates, loadEstimate, loadPanel, openProject, openEstimate, reloadCatalog, refreshResource, refreshAnalysis, refreshProjectProfile, render, renderSelection = render, openModal, closeModal, document, window, FormData }) {
 async function handleSubmit(form) {
   const kind = form.dataset.kind;
   const data = new FormData(form), v = key => String(data.get(key) ?? "").trim();
@@ -13,7 +13,9 @@ async function handleSubmit(form) {
   if (kind === "acu-pattern") {
     await invoke("save_line_as_analysis",{estimateId,lineId:item.id,code:v("code"),description:v("description")});
   } else if (kind === "client") await invoke("create_client", { clientName: v("clientName"), cuit: v("cuit") || null });
-  else if (kind === "project") {
+  else if (kind === "project" && state.remoteProject) {
+    await invoke("update_project", { projectId: item.id, projectName: v("projectName") });
+  } else if (kind === "project") {
     const args = { projectName: v("projectName"), clientId: v("clientId"), currency: v("currency"), organizationId:v("organizationId")||item.organization_id||null,supplierIds:data.getAll("supplierIds").map(String) };
     await invoke(item.id ? "update_project" : "create_project", item.id ? { ...args, projectId: item.id } : args);
   } else if (kind === "estimate") {
@@ -25,14 +27,19 @@ async function handleSubmit(form) {
     state.selectedSectionId = savedSection?.id || item.id || null;
   } else if (kind === "line") {
     const args = { estimateId, description: v("description"), unit: v("unit"), quantity: v("quantity"), unitCost: v("unitCost") };
+    // A collaborative save must apply the assignment in the same transaction.
+    const combined = live?.handles("update_estimate_line");
+    if (combined) args.sectionId = v("sectionId") || null;
     const line = await invoke(item.id ? "update_estimate_line" : "add_estimate_line", item.id ? { ...args, lineId: item.id } : args);
-    if (v("sectionId")) await invoke("assign_line_section", { estimateId, lineId: line.id, sectionId: v("sectionId") });
-    else if (item.id && state.assignments[item.id]) { const index=state.lines.findIndex(row=>row.id===item.id);await invoke("move_budget_line",{estimateId,lineId:line.id,beforeId:state.lines[index+1]?.id||null,sectionId:null}); }
+    if (!combined && v("sectionId")) await invoke("assign_line_section", { estimateId, lineId: line.id, sectionId: v("sectionId") });
+    else if (!combined && item.id && state.assignments[item.id]) { const index=state.lines.findIndex(row=>row.id===item.id);await invoke("move_budget_line",{estimateId,lineId:line.id,beforeId:state.lines[index+1]?.id||null,sectionId:null}); }
     state.selectedSectionId=v("sectionId")||null;
     state.selectedLineId = line.id;
   } else if (kind === "from-acu") {
-    const line = await invoke("add_line_from_analysis", { estimateId, analysisId: v("analysisId"), quantity: "0" });
-    if (v("sectionId")) await invoke("assign_line_section", { estimateId, lineId: line.id, sectionId: v("sectionId") });
+    const args = { estimateId, analysisId: v("analysisId"), quantity: "0" };
+    if (state.remoteProject) args.sectionId = v("sectionId") || null;
+    const line = await invoke("add_line_from_analysis", args);
+    if (!state.remoteProject && v("sectionId")) await invoke("assign_line_section", { estimateId, lineId: line.id, sectionId: v("sectionId") });
     state.selectedLineId = line.id; state.panel = "acu";
   } else if (kind === "resource") {
     if (item.id) {
@@ -122,7 +129,7 @@ async function refreshBackups(){
   catch(error){state.backups=[];state.backupListError=String(error);}
 }
 
-async function act(button) {
+async function act(button, { openingDialog = false } = {}) {
   const action = button.dataset.action;
   if (["backups","create-backup","refresh-backups","open-backup-folder","choose-backup-folder","verify-database","restore-backup","confirm-restore-backup","cancel-restore-backup"].includes(action)) {
     if(state.busy)return;
@@ -161,7 +168,7 @@ async function act(button) {
     return;
   }
   if (action === "retry-startup") { window.location.reload(); return; }
-  if (state.busy && action !== "close-modal") return;
+  if (state.busy && !openingDialog && action !== "close-modal") return;
   if (action === "close-modal") {
     closeModal(); return;
   }

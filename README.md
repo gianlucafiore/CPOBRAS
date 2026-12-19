@@ -42,7 +42,7 @@ Los consumos son orientativos. Los precios quedan pendientes de cotizar para que
 | **Planificación** | Programar tareas e hitos, definir dependencias en PERT, seguir el cronograma en Gantt, ajustar el calendario y marcar cortes de certificación. [Guía de planificación](docs/PLANNING.md) |
 | **Gestión de obra** | Pedir cotizaciones, comparar proveedores, registrar compras y acopio, gestionar subcontratos y llevar el libro de obra. [Gestión y compras](docs/OPERATIONS.md) |
 | **Certificaciones y finanzas** | Registrar avances del comitente y contratistas, emitir certificados, consultar cobros y pagos previstos y usar series como CAC o IPC en los ajustes. [Previsión financiera](docs/FINANCIAL_PLANNING.md) · [Índices y ajustes](docs/INDEX_ADJUSTMENTS.md) |
-| **Obras y contactos** | Administrar clientes, proveedores y organizaciones. Guardar ubicaciones y legajos de obra, consultar la cartera y compartir una obra mediante una invitación de solo lectura. [Vinculación P2P](docs/P2P.md) |
+| **Obras y contactos** | Administrar clientes, proveedores y organizaciones. Guardar ubicaciones y legajos de obra, consultar la cartera y compartir una obra con permisos de lectura y edición por equipo. [Vinculación P2P](docs/P2P.md) |
 | **Recordatorios** | Agregar avisos en Inicio y configurar con cuántos días de anticipación aparecen los cortes de certificación próximos. |
 
 ### Cargar tus insumos desde Excel
@@ -50,6 +50,15 @@ Los consumos son orientativos. Los precios quedan pendientes de cotizar para que
 En **Inicio → Insumos**, usá **Descargar listado** para obtener un archivo de referencia. Completá las columnas **Descripción**, **Tipo** y **Unidad**. El código y el precio unitario en ARS son opcionales.
 
 Pulsá **Importar Excel**, elegí el archivo `.xlsx` y la fecha de los precios. Revisá la vista previa antes de confirmar. Se admiten hasta 5.000 insumos y 10 MB por archivo. Si la vista previa señala duplicados o errores, corregí la planilla y volvé a seleccionarla.
+
+## Trabajar entre varias PC
+
+En **Inicio → Vinculación P2P**, elegí **Solo red local**, seleccioná una obra y
+marcá los permisos de lectura y edición. Creá una invitación distinta para cada
+equipo. El propietario mantiene CPObras abierto y coordina las modificaciones.
+Al editar una partida, los demás ven quién la tiene reservada y pueden trabajar
+en las demás. Si el propietario se desconecta, queda disponible la última copia
+en modo lectura. [Guía de colaboración y permisos](docs/P2P.md)
 
 ## Opciones y respaldo de tus datos
 

@@ -1,3 +1,4 @@
+import { mayEdit } from "../services/collaboration.js";
 export function createState() {
   return {
     view: "projects",
@@ -55,7 +56,7 @@ export function createSelectors(state) {
     Boolean(
       currentEstimate() &&
         !currentEstimate().issued &&
-        !currentProject()?.read_only,
+        (state.remoteProject ? mayEdit(state, "budget") : !currentProject()?.read_only),
     );
   const projectName = (id) =>
     state.projects.find((p) => p.id === id)?.name || "Obra";

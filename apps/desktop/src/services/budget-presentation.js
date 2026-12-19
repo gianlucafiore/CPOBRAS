@@ -2,12 +2,14 @@ import { uiText, uiHtml } from "./interface-language.js";
 import {e} from "../components/helpers.js";
 import {memoryEditor} from "../components/memory-editor.js";
 // One serialized writer for the shared memory and the print preferences of a budget.
-export function createBudgetPresentation({invoke,state,document,window,editable}) {
+export function createBudgetPresentation({invoke,state,document,window,editable: localEditable}) {
+  const editable = () => !state.remoteProject && localEditable();
   const model={id:null,scope:null,revision:0,data:{memory:"",print_options:{}},saved:"",error:"",status:"",conflict:false};
   let pending=null,timer=null;
   const setTimer=window.setTimeout?.bind(window)??globalThis.setTimeout;
   const clearTimer=window.clearTimeout?.bind(window)??globalThis.clearTimeout;
-  const scope=()=>String(state.database?.path||state.database?.scope||"local");
+  const scope=()=>String(state.database?.path||state.database?.scope||"local") +
+    (state.remoteProject ? ":external:" + state.remoteProject.id + ":" + state.remoteProject.revision : "");
   const key=()=>`cpobras.presentation.v1:${encodeURIComponent(model.scope)}:${model.id}`;
   const dirty=()=>JSON.stringify(model.data)!==model.saved;
   function status(){

@@ -10,7 +10,7 @@ async function bridge(page, options={}) {
   const lines=[line]; if(fixture.twoLines)lines.push({...line,id:"10000000-0000-4000-8000-000000000003",description:"Revoque"});
   const sections=fixture.twoLines?[{id:"10000000-0000-4000-8000-000000000004",code:"01",title:"Preliminares",parent_id:null,position:0}]:[];
   if(fixture.sectionDrag){sections.push({id:'20000000-0000-4000-8000-000000000001',code:'REG-002',title:'Estructura',parent_id:null,position:1},{id:'20000000-0000-4000-8000-000000000002',code:'REG-003',title:'Cubierta',parent_id:null,position:2},{id:'20000000-0000-4000-8000-000000000003',code:'SUB-1',title:'Zapatas',parent_id:'10000000-0000-4000-8000-000000000004',position:0});}
-  const sharedStatus={enabled:false,peer_id:'owner-key',shares:[],subscriptions:[],network_error:null};
+  const sharedStatus={enabled:false,peer_id:'owner-key',shares:[],subscriptions:[],network_error:null,activity:fixture.p2pActivity};
   const sharedDoc={version:1,project:{...project,name:'Obra remota de María'},organization:{id:'remote-org',name:'Estudio de María',profile:{company_name:'Estudio de María',logo_png:[],email:'maria@example.test'}},client:{name:'Cliente remoto'},suppliers:[],budgets:[{estimate:{id:'remote-estimate',title:'Presupuesto remoto',currency:'ARS',issued:Boolean(fixture.remoteIssued)},document:{lines:[{...line,unit_cost_snapshot:'100'}],sections:[],assignments:[],line_analyses:[],takeoffs:[]},resource_prices:{},pricing:{direct:'200',definition:{rows:[]},calculation:{rows:[],breakdown:{direct:'200',total:'242',general_expenses:'0',financial_expenses:'0',profit:'0',discount:'0',taxable_subtotal:'200',taxes:'42'}}}}],planning:{revision:1,plan:{calendar:{start_date:'2026-11-07',nonworking_weekdays:[5,6],holidays:[]},tasks:[{id:'remote-task',name:'Replanteo remoto',duration_days:3,actual_progress:'25',parent_id:null,estimate_line_id:null,predecessors:[],assignments:[],budget:'0',not_before:null,finish_by:null}]}},schedule:{Ok:{tasks:[{id:'remote-task',start:'2026-11-07',finish:'2026-11-10'}]}},baselines:[],operations:[],records:[],stock:[],warehouses:[],parties:[],resources:[]};
   sharedDoc.permissions={budget:true,price:true,resources:true,operations:true,accounting:true,planning:true,project_data:true,...(fixture.remotePermissions||{})};
   const assignments=fixture.sectionDrag?[{line_id:line.id,section_id:'20000000-0000-4000-8000-000000000003'}]:[];const lineDetails={};
@@ -21,6 +21,18 @@ async function bridge(page, options={}) {
   const totals = { direct: "200", general_expenses: "0", financial_expenses: "0", profit: "0", discount: "0", taxable_subtotal: "200", taxes: "0", total: "200" };
   const makePriceRow=(label,kind,role,percent='0')=>({id:crypto.randomUUID(),label,kind,role,enabled:true,subtract:false,percent,amount:'0',detail_mode:'reference',reference_percent:percent,items:[]});
   let priceDefinition={rows:[makePriceRow('Gastos generales','detailed','overhead'),makePriceRow('Beneficio','percent_direct','profit'),makePriceRow('Subtotal','subtotal','other'),makePriceRow('IVA','percent_subtotal','tax')]},priceRevision=0;const priceTemplates=[];
+  if (fixture.remoteEditors?.includes('certificates')) {
+    const budget = sharedDoc.budgets[0];
+    budget.certificate_drafts = [{
+      id:'remote-draft', project_id:project.id, estimate_id:budget.estimate.id,
+      kind:'certificate', revision:1, progress:[],
+      operation:{kind:'certificate',period_start:'2026-11-01',period_end:'2026-11-05',date:'2026-11-05',notes:'Borrador original'},
+    }];
+  }
+  if (fixture.remoteEditors?.includes('price')) {
+    priceDefinition.rows[0].detail_mode = "items";
+    Object.assign(sharedDoc.budgets[0].pricing, {definition: priceDefinition, revision: 0});
+  }
   if (fixture.indirectCosts) priceDefinition.rows[0].label = 'Gastos indirectos';
   if (fixture.directCostCount) {
     const row = makePriceRow('Gastos Directos', 'detailed', 'direct_costs');
@@ -263,16 +275,54 @@ async function bridge(page, options={}) {
    if (command === "list_estimate_lines") return fixture.context&&args.estimateId==='source-estimate'?[{...line,id:'other-line',description:'Partida obra modelo',total:'900'}]:lines;
 
    if(command==='p2p_projects')return sharedStatus.subscriptions.map(s=>({...s,received_at:s.last_sync,organization_name:sharedDoc.organization.name,client_name:sharedDoc.client.name,currency:sharedDoc.project.currency}));
-   if(command==='p2p_set_permissions'){sharedStatus.shares.find(s=>s.id===args.id).permissions=args.permissions;return structuredClone(sharedStatus);}
+   if(command==='p2p_set_permissions'){Object.assign(sharedStatus.shares.find(s=>s.id===args.id), {permissions:args.permissions, editors:args.editors});return structuredClone(sharedStatus);}
    if(command==='p2p_status')return structuredClone(sharedStatus);
-   if(command==='p2p_enable'){sharedStatus.enabled=args.enabled;return structuredClone(sharedStatus);}
-   if(command==='p2p_invite'){sharedStatus.enabled=true;sharedStatus.shares.push({id:'share-1',project_id:args.projectId,label:args.label,peer:null,revoked:false,last_seen:null,permissions:args.permissions});return {invitation:'cpobras1:invitacion-de-prueba'};}
+   if(command==='p2p_enable'){sharedStatus.enabled=args.enabled;sharedStatus.lan_only=args.lanOnly;return structuredClone(sharedStatus);}
+   if(command==='p2p_invite'){sharedStatus.enabled=true;sharedStatus.shares.push({id:'share-1',project_id:args.projectId,label:args.label,peer:null,revoked:false,last_seen:null,permissions:args.permissions,editors:args.editors});return {invitation:'cpobras1:invitacion-de-prueba'};}
    if(command==='p2p_join'){
     if(args.invitation==='invalida')throw new Error('Invitación inválida');
-    sharedStatus.enabled=true;sharedStatus.subscriptions.push({id:'received-1',name:sharedDoc.project.name,owner:'maria-key',project_id:project.id,last_sync:1794056400,last_checked:1794056400,error:null,revoked:false,has_snapshot:true});return structuredClone(sharedStatus);
+    sharedStatus.enabled=true;sharedStatus.subscriptions.push({id:'received-1',name:sharedDoc.project.name,owner:'maria-key',project_id:project.id,editors:fixture.remoteEditors,last_sync:1794056400,last_checked:1794056400,error:null,revoked:false,has_snapshot:true});return structuredClone(sharedStatus);
    }
    if(command==='p2p_sync'){if(fixture.p2pOffline)sharedStatus.subscriptions.forEach(s=>s.error='El propietario no está disponible. Se conserva la última copia recibida');return structuredClone(sharedStatus);}
-   if(command==='p2p_read')return {data:structuredClone(sharedDoc),received_at:1794056400,owner:'maria-key',read_only:true,revoked:false,error:sharedStatus.subscriptions[0]?.error||null};
+   if (command === 'p2p_live' && fixture.remoteEditors) {
+     if (window.ownerOffline) throw new Error('Sin conexión');
+     const request = args.request;
+     let result;
+     if (request.action === 'apply' && request.lease === 'granted') {
+       const { command, args: edit } = request;
+       if (command === 'update_project') sharedDoc.project.name = edit.projectName;
+       if (command === 'calculate_certificate_preview')
+         result = {preliminary:true, operation:edit.draft.operation, rows:[]};
+       if (command === 'save_certificate_draft') {
+         result = {...structuredClone(edit.draft), revision:edit.draft.revision+1};
+         sharedDoc.budgets[0].certificate_drafts = [result];
+       }
+       if (command === 'save_project_profile') {
+         sharedDoc.project.name = edit.name;
+         result = {
+           id: 'profile', project_id: edit.projectId, kind: 'project_profile', name: edit.name,
+           attributes: {...sharedDoc.records[0]?.attributes, ...edit.attributes}, revision: edit.revision + 1,
+         };
+         sharedDoc.records = [result];
+       }
+       if (command === 'save_project_plan')
+         result = sharedDoc.planning = { plan: edit.plan, revision: edit.revision + 1 };
+       if (command === 'save_site_entry') {
+         result = { id: 'draft', number: 'PAR-0001', description: edit.description, revision: edit.revision + 1 };
+         sharedDoc.site_book = [result];
+       }
+       if (command === 'save_price_definition')
+         result = sharedDoc.budgets[0].pricing = {
+           definition: edit.definition, revision: edit.revision + 1,
+           direct: totals.direct, calculation: calculatePrice(edit.definition),
+         };
+     }
+     return {
+       active: true, editors: fixture.remoteEditors, participants: ['María'], locks: [], result,
+       revision: sharedDoc.project.name, lease: request.action === 'acquire' ? 'granted' : undefined,
+     };
+   }
+   if(command==='p2p_read')return {data:structuredClone(sharedDoc),editors:fixture.remoteEditors,revision:sharedDoc.project.name,received_at:1794056400,owner:'maria-key',read_only:true,revoked:false,error:sharedStatus.subscriptions[0]?.error||null};
    if(command==='p2p_revoke'){sharedStatus.shares.find(s=>s.id===args.id).revoked=true;return structuredClone(sharedStatus);}
    if(command==='p2p_forget'){sharedStatus.subscriptions=sharedStatus.subscriptions.filter(s=>s.id!==args.id);return structuredClone(sharedStatus);}
    if(command==='get_backup_settings')return structuredClone(backupSettings);
@@ -1060,9 +1110,10 @@ test('canceling the native folder selection keeps the backup draft intact',async
 
 test('P2P invitations are scoped to one owned project and access can be revoked',async({page})=>{
  await bridge(page);await page.getByRole('button',{name:'Vinculación P2P',exact:true}).click();
+ await expect(page.locator('.sharing-activity')).toHaveCount(0);
  await page.getByLabel('Nombre del observador').fill('Arquitecta María');await page.getByRole('button',{name:'Crear invitación',exact:true}).click();
  await expect(page.locator('#p2p-invitation')).toHaveValue('cpobras1:invitacion-de-prueba');
- await expect.poll(()=>page.evaluate(()=>window.__calls.find(c=>c.command==='p2p_invite')?.args)).toMatchObject({projectId:'10000000-0000-4000-8000-000000000001',label:'Arquitecta María',permissions:{budget:true,price:true,resources:true,operations:true,accounting:true,planning:true,project_data:true}});
+ await expect.poll(()=>page.evaluate(()=>window.__calls.find(c=>c.command==='p2p_invite')?.args)).toMatchObject({projectId:'10000000-0000-4000-8000-000000000001',label:'Arquitecta María',editors:[],permissions:{budget:true,price:true,resources:true,operations:true,accounting:true,planning:true,project_data:true}});
  page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Revocar acceso',exact:true}).click();
  await expect(page.locator('.sharing-page')).toContainText('Revocado');
 });
@@ -1100,6 +1151,127 @@ test('sharing permissions can be selected and changed per observer',async({page}
  await page.getByRole('button',{name:'Permisos',exact:true}).click();const edit=page.locator('#p2p-access-form');await expect(edit.getByLabel('Determinación de precio',{exact:true})).not.toBeChecked();await edit.getByLabel('Planificación',{exact:true}).uncheck();await edit.getByRole('button',{name:'Guardar permisos',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>window.__calls.find(c=>c.command==='p2p_set_permissions')?.args.permissions.planning)).toBe(false);
 });
+test('P2P editor grants depend on read permissions and can be downgraded', async ({page}) => {
+  await bridge(page);
+  await page.getByRole('button', { name: 'Vinculación P2P', exact: true }).click();
+  const form = page.locator('#p2p-invite-form');
+  await form.getByLabel('Nombre del observador').fill('María');
+  const budget = form.getByLabel('Editar Presupuesto', { exact: true });
+  const resources = form.getByLabel('Editar Insumos y composiciones', { exact: true });
+  const planning = form.getByLabel('Editar Planificación', { exact: true });
+  await expect(resources).toBeDisabled();
+  await budget.check();
+  await resources.check();
+  await planning.check();
+  await form.getByLabel('Finanzas y tablero financiero', { exact: true }).uncheck();
+  await expect(planning).toBeDisabled();
+  await expect(planning).not.toBeChecked();
+  await form.getByRole('button', { name: 'Crear invitación' }).click();
+  await expect(page.locator('.sharing-peer')).toContainText('Puede editar Presupuesto, Insumos y composiciones');
+  await page.getByRole('button', { name: 'Permisos', exact: true }).click();
+  const access = page.locator('#p2p-access-form');
+  await expect(access.getByLabel('Editar Presupuesto', { exact: true })).toBeChecked();
+  await access.getByLabel('Presupuesto', { exact: true }).uncheck();
+  await expect(access.getByLabel('Editar Presupuesto', { exact: true })).toBeDisabled();
+  await expect(access.getByLabel('Editar Insumos y composiciones', { exact: true })).not.toBeChecked();
+  await access.getByRole('button', { name: 'Guardar permisos' }).click();
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'p2p_set_permissions')?.args))
+    .toMatchObject({ editors: [], permissions: { budget: false, resources: true, accounting: false } });
+});
+
+test('P2P operational editors require all read permissions and stay off after a downgrade', async ({page}) => {
+  await bridge(page);
+  await page.getByRole('button', { name: 'Vinculación P2P', exact: true }).click();
+  const form = page.locator('#p2p-invite-form');
+  await form.getByLabel('Nombre del observador').fill('Equipo de obra');
+  const editors = ['materials', 'subcontracts', 'accounting', 'certificates'];
+  for (const key of editors) await form.locator(`[name=edit-${key}]`).check();
+  await form.getByRole('button', { name: 'Crear invitación' }).click();
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'p2p_invite')?.args.editors))
+    .toEqual(editors);
+  await page.getByRole('button', { name: 'Permisos', exact: true }).click();
+  const access = page.locator('#p2p-access-form');
+  for (const key of editors) await expect(access.locator(`[name=edit-${key}]`)).toBeChecked();
+  await access.getByLabel('Proyecto', { exact: true }).uncheck();
+  for (const key of editors) {
+    const input = access.locator(`[name=edit-${key}]`);
+    await expect(input).toBeDisabled();
+    await expect(input).not.toBeChecked();
+  }
+  await access.getByLabel('Proyecto', { exact: true }).check();
+  await access.getByRole('button', { name: 'Guardar permisos' }).click();
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'p2p_set_permissions')?.args.editors))
+    .toEqual([]);
+});
+
+test('P2P project editor renames via the owner and falls back to the last copy offline', async ({page}) => {
+  await bridge(page, { remoteEditors: ['project_data'] });
+  await page.getByRole('button', { name: 'Vinculación P2P', exact: true }).click();
+  await page.getByLabel('Invitación del propietario').fill('cpobras1:colaborador');
+  await page.getByRole('button', { name: 'Vincular obra' }).click();
+  await page.getByRole('button', { name: 'Inicio / Obras', exact: true }).click();
+  const linked = page.locator('.external-project-row');
+  await expect(linked).toContainText('Con permiso de edición');
+  await linked.getByRole('button', { name: 'Abrir ›' }).click();
+  const banner = page.locator('.remote-context');
+  await expect(banner).toContainText('Edición compartida');
+  await expect(banner).toContainText('En línea: María');
+  await expect(page.locator('.status-pill')).toContainText('En elaboración · Solo lectura');
+  await expect(page.locator('[data-action=modal-line]')).toBeDisabled();
+  await banner.getByRole('button', { name: 'Cambiar nombre' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  await dialog.getByLabel('Nombre de la obra').fill('Obra revisada');
+  await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.locator('.context-title')).toContainText('Obra revisada');
+  const changes = await page.evaluate(() => window.__calls
+    .filter(c => c.command === 'p2p_live' && c.args.request.action !== 'status')
+    .map(c => c.args.request));
+  expect(changes).toMatchObject([
+    { action: 'acquire', resource: 'project_data', revision: 'Obra remota de María' },
+    { action: 'apply', resource: 'project_data', lease: 'granted', command: 'update_project',
+      args: { projectName: 'Obra revisada' } },
+    { action: 'release', resource: 'project_data', lease: 'granted' },
+  ]);
+  expect(await page.evaluate(() => window.__calls.some(c => c.command === 'update_project'))).toBe(false);
+  await page.evaluate(() => { window.ownerOffline = true; });
+  await page.clock.fastForward(2000);
+  await expect(banner).toContainText('Sin conexión · Solo lectura');
+  await expect(banner.getByRole('button', { name: 'Cambiar nombre' })).toHaveCount(0);
+  await expect(page.locator('.context-title')).toContainText('Obra revisada');
+});
+
+test('P2P activity shows the latest edits without exposing internal fields', async ({page}) => {
+  const entry = { project_id: '10000000-0000-4000-8000-000000000001', area: 'budget',
+    label: 'Ana <b>obra</b>', at: 1794056400, resource: 'line:internal-id', command: 'update_estimate_line' };
+  await bridge(page, { p2pActivity: [entry, {...entry, label: 'Lucas', area: 'planning', at: entry.at - 60}] });
+  await page.getByRole('button', { name: 'Vinculación P2P', exact: true }).click();
+  const activity = page.getByRole('region', { name: 'Actividad de esta sesión' });
+  await expect(activity).toContainText('La lista se borra al cerrar la aplicación.');
+  const rows = activity.locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole('cell')).toHaveText([/2026/, 'Obra de prueba', 'Ana <b>obra</b>', 'Presupuesto']);
+  await expect(rows.last()).toContainText('Planificación');
+  await expect(activity).not.toContainText('internal-id');
+  await expect(activity).not.toContainText('update_estimate_line');
+});
+
+test('P2P network selection preserves pause and explicit LAN-only mode', async ({page}) => {
+  await bridge(page);
+  await page.getByRole('button', { name: 'Vinculación P2P', exact: true }).click();
+  const lan = page.getByRole('button', { name: 'Solo red local' });
+  await lan.click();
+  await expect(lan).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Activar conexiones' }).click();
+  await expect(page.locator('.sharing-network')).toContainText('Conexiones activas');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.getByRole('button', { name: 'Internet', exact: true }).click();
+  await expect(lan).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Pausar conexiones' }).click();
+  await expect.poll(() => page.evaluate(() => window.__calls.filter(c => c.command === 'p2p_enable').map(c => c.args)))
+    .toEqual([{ enabled: false, lanOnly: true }, { enabled: true, lanOnly: true }, { enabled: false, lanOnly: true }]);
+});
+
 test('external workspace disables unauthorized sections while preserving allowed consultation',async({page})=>{
  await bridge(page,{remotePermissions:{price:false,resources:false,accounting:false}});await page.getByRole('button',{name:'Vinculación P2P',exact:true}).click();await page.getByLabel('Invitación del propietario').fill('cpobras1:parcial');await page.getByRole('button',{name:'Vincular obra',exact:true}).click();await page.getByRole('button',{name:'Abrir copia',exact:true}).click();
  await expect(page.getByRole('button',{name:'Determinación de precio',exact:true})).toBeDisabled();await expect(page.locator('[data-action=panel][data-panel=resources]')).toBeHidden();await expect(page.locator('.line-row')).toContainText('Hormigón');
@@ -2256,4 +2428,115 @@ test("contextual AI expands the memory, creates items with catalog pricing and l
   const tasks = await page.evaluate(() => window.__calls.findLast(c => c.command === "save_project_plan").args.plan.tasks);
   expect(tasks[0]).toMatchObject({duration_days:4, estimate_line_id:batch.creates[0].id});
   expect(tasks[1].predecessors).toEqual([{task_id:tasks[0].id, kind:"FS", lag_days:0}]);
+});
+
+test('P2P section editors reserve planning, site book and pricing independently', async ({page}) => {
+  await bridge(page, { remoteEditors: ['planning', 'site_book', 'price'] });
+  await page.locator('[data-action=open-sharing]').first().click();
+  await page.getByLabel('Invitación del propietario').fill('cpobras1:colaborador');
+  await page.getByRole('button', { name: 'Vincular obra' }).click();
+  await page.getByRole('button', { name: 'Inicio / Obras', exact: true }).click();
+  await page.locator('.external-project-row').getByRole('button', { name: 'Abrir ›' }).click();
+  await expect(page.locator('.remote-context')).toContainText('Edición compartida');
+  const events = () => page.evaluate(() => window.__calls
+    .filter(c => c.command === 'p2p_live' && !['status','renew'].includes(c.args.request.action))
+    .map(c => c.args.request));
+
+  await page.locator('[data-action=open-planning]').first().click();
+  await page.locator('[data-action=plan-edit]').first().click();
+  expect(await events()).toMatchObject([{action:'acquire',resource:'planning'}]);
+  await page.getByLabel('Nombre', {exact:true}).fill('Replanteo actualizado');
+  await page.getByRole('button', {name:'Guardar tarea y recalcular'}).click();
+  await expect(page.locator('.pert-node')).toContainText('Replanteo actualizado');
+
+  await page.locator('[data-action=open-operations]').first().click();
+  await page.getByRole('button', {name:'Libro de obra', exact:true}).click();
+  await page.getByLabel('Descripción del parte').fill('Borrador compartido');
+  await page.getByRole('button', {name:'Guardar borrador', exact:true}).click();
+  await expect(page.locator('.site-book tbody')).toContainText('Borrador compartido');
+  await page.locator('[data-action=ops-book-edit]').click();
+  await page.locator('[data-action=ops-book-cancel]').click();
+
+  await page.locator('[data-action=open-price-determination]').first().click();
+  await page.locator('[data-action=price-add-group]').click();
+  await page.getByLabel('Descripción del detalle').fill('Grupo compartido');
+  await page.locator('#price-item-form [type=submit]').click();
+  await expect(page.locator('.price-group')).toContainText('Grupo compartido');
+
+  const requests = await events();
+  expect(requests.map(r => [r.action,r.resource])).toEqual([
+    ['acquire','planning'], ['apply','planning'], ['release','planning'],
+    ['acquire','site_book'], ['apply','site_book'], ['release','site_book'],
+    ['acquire','site_book'], ['release','site_book'],
+    ['acquire','price:remote-estimate'], ['apply','price:remote-estimate'], ['release','price:remote-estimate'],
+  ]);
+  const writes = ['save_project_plan', 'save_site_entry', 'save_price_definition'];
+  expect(requests.filter(r => r.action === 'apply').map(r => r.command)).toEqual(writes);
+  expect(await page.evaluate(names => window.__calls.some(c => names.includes(c.command)), writes)).toBe(false);
+});
+
+test('P2P profile editor keeps the lease across autosaves and preserves private fields', async ({page}) => {
+  await bridge(page, { remoteEditors: ['project_data'], remotePermissions: { planning: false } });
+  await page.locator('[data-action=open-sharing]').first().click();
+  await page.getByLabel('Invitación del propietario').fill('cpobras1:perfil');
+  await page.getByRole('button', { name: 'Vincular obra' }).click();
+  await page.getByRole('button', { name: 'Inicio / Obras', exact: true }).click();
+  await page.locator('.external-project-row').getByRole('button', { name: 'Abrir ›' }).click();
+  await expect(page.locator('.remote-context')).toContainText('Edición compartida');
+  const requests = () => page.evaluate(() => window.__calls
+    .filter(c => c.command === 'p2p_live' && c.args.request.resource === 'project_data' &&
+      c.args.request.action !== 'renew')
+    .map(c => c.args.request));
+
+  await page.getByRole('button', {name:'Proyecto',exact:true}).click();
+  await page.locator('[data-action=manage-dashboard-profile]').first().click();
+  const form = page.locator('.physical-profile-editor');
+  await expect(form.locator('[name=attr-tax_percent]')).toBeDisabled();
+  await expect(form.locator('[name=attr-responsible_id]')).toBeDisabled();
+  await form.locator('[name=attr-estimated_area]').fill('125,25');
+  await page.clock.fastForward(600);
+  await expect(form.locator('[data-profile-save-status]')).toHaveAttribute('data-status', 'saved');
+  expect(await requests()).toMatchObject([
+    { action:'acquire' },
+    { action:'apply', command:'save_project_profile', args: {id:null, revision:0, attributes:{estimated_area:'125,25'}} },
+  ]);
+  await form.locator('[name=attr-description]').fill('Edificio de oficinas');
+  await form.locator('[type=submit]').click();
+  await expect(page.locator('.card-profile')).toContainText('Edificio de oficinas');
+  const changes = await requests();
+  expect(changes.at(-2)).toMatchObject({
+    action:'apply', command:'save_project_profile', args:{id:'profile', revision:1},
+  });
+  expect(changes.at(-2).args.attributes).not.toHaveProperty('tax_percent');
+  expect(changes.at(-1).action).toBe('release');
+  expect(await page.evaluate(() => window.__calls.some(c => c.command === 'save_management_record'))).toBe(false);
+});
+
+
+test('a remote certificate editor reserves the issued estimate, saves a draft and cannot issue', async ({page}) => {
+  await bridge(page, {remoteIssued:true, remoteEditors:['certificates']});
+  await page.locator('[data-action=open-sharing]').first().click();
+  await page.getByLabel('Invitación del propietario').fill('cpobras1:certificados');
+  await page.getByRole('button', {name:'Vincular obra'}).click();
+  await page.getByRole('button', {name:'Inicio / Obras', exact:true}).click();
+  await page.locator('.external-project-row').getByRole('button', {name:'Abrir ›'}).click();
+  await expect(page.locator('.remote-context')).toContainText('Edición compartida');
+  await page.locator('[data-action=open-operations]').first().click();
+  await page.getByRole('button', {name:'Certificaciones', exact:true}).click();
+  await page.locator('[data-action=ops-cert-resume]').click();
+  const editor = page.locator('#certificate-workflow-form');
+  await expect(editor.locator('[data-action=ops-cert-issue]')).toHaveCount(0);
+  await expect(editor.locator('[name=notes]')).toHaveValue('Borrador original');
+  await editor.locator('[name=notes]').fill('Avance compartido');
+  await editor.locator('[data-action=ops-cert-close]').click();
+  await expect(editor).toHaveCount(0);
+  const calls = await page.evaluate(() => window.__calls);
+  const edits = calls.filter(c => c.command === 'p2p_live' &&
+    c.args.request.resource === 'certificates:remote-estimate').map(c => c.args.request);
+  expect(edits[0].action).toBe('acquire');
+  expect(edits.at(-1)).toMatchObject({action:'release',lease:'granted'});
+  expect(edits.find(e => e.command === 'save_certificate_draft')).toMatchObject({
+    lease:'granted',args:{draft:{id:'remote-draft',operation:{notes:'Avance compartido'}}},
+  });
+  expect(calls.some(c => ['save_certificate_draft','issue_certificate_draft'].includes(c.command))).toBe(false);
 });

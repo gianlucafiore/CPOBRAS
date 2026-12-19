@@ -68,7 +68,15 @@ export function createResourcePicker({
   function results(input) {
     hide();
     const box = input.closest(".resource-picker").querySelector(".resource-results");
-    const matches = searchResources(state.resources, input.value);
+    let resources = state.resources;
+    if (state.remoteProject && state.modal?.kind === "line-resources") {
+      // A shared project can also contain unpriced inventory. Only resources
+      // used in one of its compositions can be reused in this editor.
+      const shared = new Set(state.remoteProject.data.budgets.flatMap(b =>
+        (b.document.line_analyses || []).flatMap(a => a.components.map(c => c.resource_id))));
+      resources = resources.filter(r => shared.has(r.id));
+    }
+    const matches = searchResources(resources, input.value);
     box.innerHTML =
       matches
         .map(
@@ -76,7 +84,7 @@ export function createResourcePicker({
             `<button type="button" role="option" data-action="pick-resource" data-id="${e(r.id)}">${e(resourceLabel(r))}</button>`,
         )
         .join("") +
-      `<button type="button" role="option" data-action="quick-resource">${uiHtml("＋ Agregar")}${input.value.trim() ? ` «${e(input.value.trim())}»` : " nuevo insumo"}</button>`;
+      (state.remoteProject ? "" : `<button type="button" role="option" data-action="quick-resource">${uiHtml("＋ Agregar")}${input.value.trim() ? ` «${e(input.value.trim())}»` : " nuevo insumo"}</button>`);
     box.hidden = false;
     input.setAttribute("aria-expanded", "true");
     if (box.closest(".analysis-dialog")) box.scrollIntoView({block:"nearest"});

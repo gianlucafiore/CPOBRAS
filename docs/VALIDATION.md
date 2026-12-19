@@ -37,7 +37,7 @@ exportación, depósitos, documentos operativos, reportes de gestión y rechazo 
 
 Guía: [APPIMAGE.md](APPIMAGE.md).
 
-## Vinculación P2P de solo lectura
+## Vinculación y edición P2P
 
 - Exportación por obra sin incluir una segunda obra, sus presupuestos o cliente.
 - Dos aplicaciones con identidades distintas y QUIC real: vinculación, recepción,
@@ -45,13 +45,21 @@ Guía: [APPIMAGE.md](APPIMAGE.md).
 - Relay local real con transporte IP directo deshabilitado: invitación,
   autenticación y transferencia íntegra únicamente a través del relay.
 - La misma invitación no puede usarse desde otro equipo después de vincularse.
-  Peticiones remotas de edición, versiones e IDs ajenos se rechazan.
+  Se rechazan las escrituras sin permiso o reserva y los IDs ajenos a la obra.
+- Tres aplicaciones con QUIC directo en el mismo entorno verifican reservas
+  exclusivas, edición de partidas distintas, bloqueo de escrituras locales,
+  renovación, revocación, lectura sin conexión y reconexión.
+- En una prueba adicional se conectaron dos contenedores con direcciones IPv4
+  distintas en una red virtual local, sin retransmisor. El invitado abrió la
+  obra por invitación, reservó y editó una partida y liberó la reserva. Se
+  verificaron la descripción y la cantidad en la base del propietario.
+- Pruebas de vencimiento sin esperar 30 segundos, rechazo de reservas anteriores,
+  aislamiento de datos, comprobación de revisiones y guardas temporales SQLite.
 - La copia recibida no crea ni reemplaza proyectos editables. Organizaciones
   externas conservan procedencia, revisión y bloqueo de edición.
 - Chromium cubre invitaciones, revocación, consulta de pestañas sin controles de
   edición, desconexión y conservación del formulario ante un error.
-- El relay público está bloqueado por el proxy de esta sesión (HTTP 403).
-  Conectividad entre dos redes públicas distintas pendiente de comprobar.
+- Queda pendiente validar en varias PC físicas y entre dos redes públicas distintas.
 
 Guía: [P2P.md](P2P.md).
 
@@ -220,8 +228,7 @@ Guía, reglas económicas y límites: [OPERATIONS.md](OPERATIONS.md).
 
 - Los roles son responsabilidades locales; no hay login ni separación de
   permisos entre personas que comparten la cuenta del sistema operativo.
-  La vinculación P2P ofrece consulta autenticada de solo lectura mediante
-  invitaciones; el login y la edición colaborativa siguen fuera de este alcance.
+  Las invitaciones P2P identifican equipos y autorizan consulta y edición por apartado.
 - Cada obra tiene un calendario con días laborables configurables y feriados.
   Las dependencias FS/SS/FF/SF usan desfases laborables. Las fechas límite
   incumplidas generan alertas. Asignar recursos no hace nivelación automática
@@ -398,7 +405,7 @@ frontend y las comprobaciones de formato Rust son correctas.
 - Cotizaciones: edición en celdas, distinción precio vacío/cero, importación, adjuntos por proveedor, comparador decimal exacto y conservación del precio adjudicado.
 - Adjudicación: cantidades pendientes, rechazo de precios obsoletos, reversión de múltiples contratos ante falta de capacidad, recepciones y pagos parciales independientes.
 - Navegación: una sola tabla de certificaciones, filtro histórico solo en Finanzas, separación de materiales/subcontrataciones y formularios antiguos fuera de la vista principal.
-- P2P: solo partes confirmados y retirada de perfiles/hojas impresas cuando se restringen sus datos.
+- Los observadores P2P reciben solo partes confirmados y se retiran perfiles y hojas impresas al restringir sus datos.
 - Migración 29 preserva los partes diarios anteriores como históricos confirmados. Sin AppImage ni release.
 
 ## Edición de cotizaciones y precios pendientes (2026-11-09)

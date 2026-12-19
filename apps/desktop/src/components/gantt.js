@@ -1,3 +1,4 @@
+import { mayEdit } from "../services/collaboration.js";
 import { uiText, uiHtml } from "../services/interface-language.js";
 import { e, dateToday } from "./helpers.js";
 import {
@@ -96,7 +97,7 @@ export function createGantt({ state, model, document, save, render, createTask }
   }
   function markup() {
     configure();
-    return `<section class="gantt-board"><div class="gantt-toolbar"><p>${uiHtml("Doble clic para editar una tarea. Arrastrá la barra para moverla y su extremo para cambiar la duración. Arrastrá el fondo para recorrer las fechas. La duración cuenta días laborables. Rojo: ruta crítica.")} ${model.cutMode ? uiHtml("En el encabezado, hacé clic en una fecha para agregar un corte; si ya existe, otro clic lo elimina. Arrastrá un corte existente para cambiar su fecha.") : state.remoteProject ? "" : uiHtml("En el fondo del calendario, Shift + clic crea un hito y Shift + arrastrar dibuja una tarea.")}</p><div><button class="btn ${model.cutMode ? "primary" : ""}" data-action="plan-finance-mark">${model.cutMode ? uiHtml("Finalizar marcado de cortes") : uiHtml("Marcar cortes de certificación")}</button><button class="btn" data-action="plan-gantt-prev" aria-label="${uiHtml("Gantt: cuatro semanas anteriores")}">←</button><button class="btn" data-action="plan-gantt-start">${uiHtml("Inicio de obra")}</button><button class="btn" data-action="plan-gantt-today">${uiHtml("Hoy")}</button><button class="btn" data-action="plan-gantt-next" aria-label="${uiHtml("Gantt: cuatro semanas siguientes")}">→</button></div></div><div class="gantt-scroll"><div class="gantt-label-column"><div class="gantt-label-heading">${uiHtml("Tareas")}</div>${model.plan.tasks
+    return `<section class="gantt-board"><div class="gantt-toolbar"><p>${uiHtml("Doble clic para editar una tarea. Arrastrá la barra para moverla y su extremo para cambiar la duración. Arrastrá el fondo para recorrer las fechas. La duración cuenta días laborables. Rojo: ruta crítica.")} ${model.cutMode ? uiHtml("En el encabezado, hacé clic en una fecha para agregar un corte; si ya existe, otro clic lo elimina. Arrastrá un corte existente para cambiar su fecha.") : !mayEdit(state, "planning") ? "" : uiHtml("En el fondo del calendario, Shift + clic crea un hito y Shift + arrastrar dibuja una tarea.")}</p><div><button class="btn ${model.cutMode ? "primary" : ""}" data-action="plan-finance-mark">${model.cutMode ? uiHtml("Finalizar marcado de cortes") : uiHtml("Marcar cortes de certificación")}</button><button class="btn" data-action="plan-gantt-prev" aria-label="${uiHtml("Gantt: cuatro semanas anteriores")}">←</button><button class="btn" data-action="plan-gantt-start">${uiHtml("Inicio de obra")}</button><button class="btn" data-action="plan-gantt-today">${uiHtml("Hoy")}</button><button class="btn" data-action="plan-gantt-next" aria-label="${uiHtml("Gantt: cuatro semanas siguientes")}">→</button></div></div><div class="gantt-scroll"><div class="gantt-label-column"><div class="gantt-label-heading">${uiHtml("Tareas")}</div>${model.plan.tasks
       .map((task) => {
         const scheduled = model.schedule?.tasks.find((t) => t.id === task.id);
         return `<button class="gantt-label" data-gantt-edit="${e(task.id)}">${e(task.parent_id ? "↳ " : "")}${e(task.name)}<small>${e(scheduled?.start)} → ${e(scheduled?.finish)} ${uiHtml("· holgura")} ${scheduled?.float_days ?? "—"} d</small></button>`;
@@ -178,7 +179,7 @@ export function createGantt({ state, model, document, save, render, createTask }
     if (cut) {
       if (
         model.cutMode &&
-        !state.remoteProject &&
+        mayEdit(state, "planning") &&
         !state.pageDirty &&
         (model.plan.finance?.cut_dates || []).includes(cut.dataset.date) &&
         event.button === 0
@@ -193,7 +194,7 @@ export function createGantt({ state, model, document, save, render, createTask }
     const bar = event.target.closest?.(".gantt-bar");
     const track = event.target.closest?.(".gantt-track");
     if (event.shiftKey && track && !bar && !model.cutMode) {
-      if (state.remoteProject || state.pageDirty || model.dirty || model.editing || model.splitting || state.busy) return true;
+      if (!mayEdit(state, "planning") || state.pageDirty || model.dirty || model.editing || model.splitting || state.busy) return true;
       event.preventDefault();
       drag = {
         type: "create", host, lane: Array.from(host.querySelectorAll(".gantt-track")).indexOf(track),
@@ -214,7 +215,7 @@ export function createGantt({ state, model, document, save, render, createTask }
       host.classList.add("panning");
       return true;
     }
-    if (state.remoteProject || state.pageDirty) return true;
+    if (!mayEdit(state, "planning") || state.pageDirty) return true;
     const task = model.plan.tasks.find((t) => t.id === bar.dataset.taskId),
       scheduled = model.schedule.tasks.find((t) => t.id === task.id);
     event.preventDefault();

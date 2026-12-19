@@ -28,6 +28,44 @@ pub struct EstimateItem {
     pub unit_cost_snapshot: Decimal,
 }
 
+/// A form can either leave the existing rubro untouched or explicitly clear it.
+pub enum SectionAssignment {
+    Keep,
+    Set(Option<Uuid>),
+}
+
+impl SectionAssignment {
+    fn apply(self, conn: &rusqlite::Connection, item: &EstimateItem) -> Result<()> {
+        match self {
+            Self::Keep => {}
+            Self::Set(None) => {
+                conn.execute(
+                    "DELETE FROM estimate_line_sections WHERE line_id=?1",
+                    [item.id.to_string()],
+                )?;
+            }
+            Self::Set(Some(section)) => {
+                let changed = conn.execute(
+                    "INSERT INTO estimate_line_sections(line_id,section_id)
+                     SELECT ?1,id FROM budget_sections WHERE id=?2 AND estimate_id=?3
+                     ON CONFLICT(line_id) DO UPDATE SET section_id=excluded.section_id",
+                    params![
+                        item.id.to_string(),
+                        section.to_string(),
+                        item.estimate_id.to_string()
+                    ],
+                )?;
+                if changed != 1 {
+                    return Err(StorageError::InvalidValue(
+                        "El rubro no pertenece al presupuesto".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftRepriceResult {
     pub updated_lines: usize,
@@ -199,6 +237,14 @@ impl LocalStore {
 
     /// Stores the ACU unit price as a value, rather than a live link.
     pub fn add_estimate_item(&mut self, item: &EstimateItem) -> Result<()> {
+        self.add_estimate_item_with_section(item, SectionAssignment::Keep)
+    }
+
+    pub fn add_estimate_item_with_section(
+        &mut self,
+        item: &EstimateItem,
+        section: SectionAssignment,
+    ) -> Result<()> {
         if item.description.trim().is_empty()
             || item.unit.trim().is_empty()
             || item.quantity < Decimal::ZERO
@@ -226,6 +272,7 @@ impl LocalStore {
                 item.unit_cost_snapshot.to_string(),
             ],
         )?;
+        section.apply(&transaction, item)?;
         crate::estimate_resource_prices::synchronize(
             &transaction,
             item.estimate_id,
@@ -238,6 +285,14 @@ impl LocalStore {
 
     /// Edits an existing draft line; issued estimate triggers enforce immutability.
     pub fn update_estimate_item(&mut self, item: &EstimateItem) -> Result<()> {
+        self.update_estimate_item_with_section(item, SectionAssignment::Keep)
+    }
+
+    pub fn update_estimate_item_with_section(
+        &mut self,
+        item: &EstimateItem,
+        section: SectionAssignment,
+    ) -> Result<()> {
         if item.description.trim().is_empty()
             || item.unit.trim().is_empty()
             || item.quantity < Decimal::ZERO
@@ -281,6 +336,7 @@ impl LocalStore {
                 [item.id.to_string()],
             )?;
         }
+        section.apply(&transaction, item)?;
         checked_budget_total(&transaction, item.estimate_id)?;
         transaction.commit()?;
         Ok(())

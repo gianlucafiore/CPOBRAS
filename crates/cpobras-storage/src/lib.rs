@@ -12,6 +12,7 @@ pub mod budget_patterns;
 pub mod budget_pricing;
 pub mod budget_sections;
 pub mod budget_tools;
+mod collaboration;
 pub mod construction_workflow;
 pub mod estimate_comparison;
 pub mod estimate_resource_prices;

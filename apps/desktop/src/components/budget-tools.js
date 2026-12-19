@@ -39,6 +39,7 @@ export function createBudgetTools({
   const settingsKey = () =>
     "cpobras:budget-export:" +
     String(state.database?.scope || "local") +
+    (state.remoteProject ? ":external:" + state.remoteProject.id : "") +
     ":" +
     state.estimateId;
   function saveOptions() {
@@ -133,7 +134,7 @@ export function createBudgetTools({
       (row) => row.line_id === model.formulaLineId,
     );
     return `<main class="feature-page"><div class="feature-toolbar"><h1>${uiHtml("Exportar presupuesto · {0}", [current()?.title])}</h1><button class="btn" data-action="budget-tools-back">${uiHtml("Volver a la grilla")}</button></div>
-   ${exportMarkup()}<details class="feature-editor"><summary>${uiHtml("Edición avanzada, intercambio y plantillas")}</summary><div class="feature-columns"><section><form id="budget-bulk-form"><div class="feature-toolbar"><input data-search placeholder="${uiHtml("Buscar partidas")}"><button type="button" class="btn" data-action="budget-tools-sort" ${locked}>${uiHtml("Ordenar por descripción")}</button><button class="btn primary" type="submit" ${locked}>${uiHtml("Guardar edición masiva")}</button></div><p>${uiHtml("Los cambios se validan y se guardan juntos. Si una partida es inválida, no se guarda ninguna.")}</p><table class="data-grid"><thead><tr><th>${uiHtml("Descripción")}</th><th>${uiHtml("Unidad")}</th><th>${uiHtml("Cantidad")}</th><th>${uiHtml("P. unitario")}</th><th>${uiHtml("Orden / copia")}</th></tr></thead><tbody>${model.lines.map((line) => `<tr data-searchable="${e((line.description + " " + line.unit).toLowerCase())}"><td><input name="description-${line.id}" value="${e(line.description)}" required ${locked}></td><td><input name="unit-${line.id}" value="${e(line.unit)}" required ${locked}></td><td><input name="quantity-${line.id}" value="${e(line.quantity)}" type="number" min="0" step="any" required ${locked}></td><td><input name="unit_cost-${line.id}" value="${e(line.unit_cost)}" type="number" min="0" step="any" required ${locked}></td><td><button class="btn" type="button" data-action="budget-tools-up" data-id="${line.id}" ${locked}>↑</button><button class="btn" type="button" data-action="budget-tools-down" data-id="${line.id}" ${locked}>↓</button><button class="btn" type="button" data-action="budget-tools-copy" data-id="${line.id}" ${locked}>${uiHtml("Duplicar")}</button></td></tr>`).join("")}</tbody></table><p class="feature-error" role="alert"></p></form>
+   ${state.remoteProject ? "" : exportMarkup()}<details class="feature-editor" ${state.remoteProject ? "open" : ""}><summary>${state.remoteProject ? uiHtml("Guardar edición masiva") : uiHtml("Edición avanzada, intercambio y plantillas")}</summary><div class="feature-columns"><section><form id="budget-bulk-form"><div class="feature-toolbar"><input data-search placeholder="${uiHtml("Buscar partidas")}"><button type="button" class="btn" data-action="budget-tools-sort" ${locked}>${uiHtml("Ordenar por descripción")}</button><button class="btn primary" type="submit" ${locked}>${uiHtml("Guardar edición masiva")}</button></div><p>${uiHtml("Los cambios se validan y se guardan juntos. Si una partida es inválida, no se guarda ninguna.")}</p><table class="data-grid"><thead><tr><th>${uiHtml("Descripción")}</th><th>${uiHtml("Unidad")}</th><th>${uiHtml("Cantidad")}</th><th>${uiHtml("P. unitario")}</th><th>${uiHtml("Orden / copia")}</th></tr></thead><tbody>${model.lines.map((line) => `<tr data-searchable="${e((line.description + " " + line.unit).toLowerCase())}"><td><input name="description-${line.id}" value="${e(line.description)}" required ${locked}></td><td><input name="unit-${line.id}" value="${e(line.unit)}" required ${locked}></td><td><input name="quantity-${line.id}" value="${e(line.quantity)}" type="number" min="0" step="any" required ${locked}></td><td><input name="unit_cost-${line.id}" value="${e(line.unit_cost)}" type="number" min="0" step="any" required ${locked}></td><td><button class="btn" type="button" data-action="budget-tools-up" data-id="${line.id}" ${locked}>↑</button><button class="btn" type="button" data-action="budget-tools-down" data-id="${line.id}" ${locked}>↓</button><button class="btn" type="button" data-action="budget-tools-copy" data-id="${line.id}" ${locked}>${uiHtml("Duplicar")}</button></td></tr>`).join("")}</tbody></table><p class="feature-error" role="alert"></p></form>
    <form id="line-formula-form" class="feature-editor"><h2>${uiHtml("Partida paramétrica")}</h2>${select(
      uiText("Partida"),
      "formula-line",
@@ -149,7 +150,7 @@ export function createBudgetTools({
        : "largo=1; ancho=1; factor=1",
      "required",
    )}<p>${uiHtml("Se admiten +, −, × (*), ÷ (/), paréntesis y variables. No se ejecuta código.")}</p><button class="btn primary" type="submit" ${locked}>${uiHtml("Aplicar cantidad calculada")}</button><p class="feature-error" role="alert"></p></form></section>
-   <aside><form id="budget-exchange-form" class="feature-editor"><h2>${uiHtml("Exportación técnica / intercambio interno")}</h2><p>${uiHtml("Para presentar al cliente o imprimir incidencias, usá")} <button class="btn" type="button" data-action="open-budget-printing">${uiHtml("Imprimir presupuesto")}</button>.</p>${field(uiText("Título"), "title", current()?.title || "Presupuesto", "required")}${select(
+   ${state.remoteProject ? "" : `<aside><form id="budget-exchange-form" class="feature-editor"><h2>${uiHtml("Exportación técnica / intercambio interno")}</h2><p>${uiHtml("Para presentar al cliente o imprimir incidencias, usá")} <button class="btn" type="button" data-action="open-budget-printing">${uiHtml("Imprimir presupuesto")}</button>.</p>${field(uiText("Título"), "title", current()?.title || "Presupuesto", "required")}${select(
      uiText("Formato de intercambio"),
      "format",
      [
@@ -172,7 +173,7 @@ export function createBudgetTools({
      uiText("Plantilla"),
      "template",
      model.templates.map((template) => [template.id, template.name]),
-   )}${field(uiText("Nombre del nuevo presupuesto"), "title", "Presupuesto desde plantilla", "required")}<button class="btn" type="submit">${uiHtml("Crear en esta obra")}</button><p class="feature-error" role="alert"></p></form></aside></div></details></main>`;
+   )}${field(uiText("Nombre del nuevo presupuesto"), "title", "Presupuesto desde plantilla", "required")}<button class="btn" type="submit">${uiHtml("Crear en esta obra")}</button><p class="feature-error" role="alert"></p></form></aside>`}</div></details></main>`;
   }
   async function act(button) {
     const action = button.dataset.action;
@@ -205,6 +206,8 @@ export function createBudgetTools({
       await refresh();
     }
     if (action === "budget-tools-back") {
+      if (state.pageDirty && !window.confirm(uiText("¿Descartar los cambios sin guardar de este formulario?"))) return;
+      state.pageDirty = false;
       state.view = "workspace";
       await loadEstimate();
     }

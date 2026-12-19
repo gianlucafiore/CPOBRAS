@@ -1,11 +1,19 @@
-//! Authenticated read-only project replication over iroh's encrypted QUIC and relay fallback.
+//! Device-bound project replication and collaborative sessions over encrypted QUIC.
+mod certificates;
+mod edits;
+mod live;
+mod operations;
+mod sections;
+mod transport;
 use crate::{backups::now, Db};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cpobras_storage::sharing::{restrict_shared_document, SharingPermissions};
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, SecretKey};
+pub(crate) use live::LiveRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::{collections::HashMap, sync::Arc};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -19,6 +27,8 @@ const MAX_SNAPSHOT: usize = 32 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 struct Grant {
     #[serde(default)]
+    editors: Vec<String>,
+    #[serde(default)]
     permissions: SharingPermissions,
     id: Uuid,
     project_id: Uuid,
@@ -30,6 +40,8 @@ struct Grant {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Subscription {
+    #[serde(default)]
+    editors: Vec<String>,
     #[serde(default)]
     metadata: Option<Value>,
     id: Uuid,
@@ -43,6 +55,10 @@ struct Subscription {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    lan_only: bool,
+    #[serde(default)]
+    lan_port: Option<u16>,
     key: [u8; 32],
     enabled: bool,
     grants: Vec<Grant>,
@@ -82,8 +98,8 @@ struct Cached {
     data: Value,
 }
 pub(crate) struct P2p {
-    #[cfg(test)]
-    local_only: bool,
+    coordinator: Mutex<live::Coordinator>,
+    channels: Mutex<HashMap<Uuid, Arc<transport::Channel>>>,
     #[cfg(test)]
     relay: Option<iroh::RelayUrl>,
     root: PathBuf,
@@ -127,6 +143,8 @@ impl P2p {
             serde_json::from_slice(&std::fs::read(&path).map_err(|e|e.to_string())?).map_err(|_|"No se pudo leer la configuración P2P. Conservá la carpeta de datos para recuperar las vinculaciones".to_string())?
         } else {
             let saved = Saved {
+                lan_only: true,
+                lan_port: None,
                 key: SecretKey::generate().to_bytes(),
                 enabled: false,
                 grants: vec![],
@@ -136,8 +154,8 @@ impl P2p {
             saved
         };
         Ok(Self {
-            #[cfg(test)]
-            local_only: false,
+            coordinator: Mutex::default(),
+            channels: Mutex::default(),
             #[cfg(test)]
             relay: None,
             root,
@@ -155,28 +173,72 @@ impl P2p {
     }
     pub fn status(&self) -> Result<Value> {
         let saved = lock(&self.saved)?;
-        Ok(
-            json!({"enabled":saved.enabled,"peer_id":SecretKey::from_bytes(&saved.key).public().to_string(),"network_error":*lock(&self.network_error)?,"shares":saved.grants.iter().map(|g|json!({"id":g.id,"project_id":g.project_id,"label":g.label,"peer":g.peer,"revoked":g.revoked,"last_seen":g.last_seen,"permissions":g.permissions})).collect::<Vec<_>>(),"subscriptions":saved.subscriptions.iter().map(|s|json!({"id":s.id,"name":s.name,"owner":s.ticket.owner.id.to_string(),"project_id":s.ticket.project_id,"last_sync":s.last_sync,"last_checked":s.last_checked,"error":s.error,"revoked":s.revoked,"has_snapshot":self.cache_path(s.id).is_file()})).collect::<Vec<_>>()}),
-        )
+        let shares = saved
+            .grants
+            .iter()
+            .map(|g| {
+                json!({
+                    "id":g.id,"project_id":g.project_id,"label":g.label,"peer":g.peer,
+                    "revoked":g.revoked,"last_seen":g.last_seen,"permissions":g.permissions,
+                    "editors":g.editors
+                })
+            })
+            .collect::<Vec<_>>();
+        let subscriptions = saved
+            .subscriptions
+            .iter()
+            .map(|s| {
+                json!({
+                    "id":s.id,"editors":s.editors,"name":s.name,
+                    "owner":s.ticket.owner.id.to_string(),"project_id":s.ticket.project_id,
+                    "last_sync":s.last_sync,"last_checked":s.last_checked,"error":s.error,
+                    "revoked":s.revoked,"has_snapshot":self.cache_path(s.id).is_file()
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "enabled":saved.enabled,"lan_only":saved.lan_only,
+            "peer_id":SecretKey::from_bytes(&saved.key).public().to_string(),
+            "network_error":*lock(&self.network_error)?,
+            "shares":shares,"subscriptions":subscriptions,
+            "activity":lock(&self.coordinator)?.activity
+        }))
     }
     pub async fn set_enabled<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
         enabled: bool,
     ) -> Result<Value> {
+        self.set_network(app, enabled, None).await
+    }
+    fn reset_locks(&self, db: &Db, grant: Option<Uuid>) -> Result<()> {
+        lock(&self.coordinator)?.reset(db, grant)
+    }
+    pub async fn set_network<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        enabled: bool,
+        lan_only: Option<bool>,
+    ) -> Result<Value> {
+        let changed;
         {
             let mut saved = lock(&self.saved)?;
             let mut next = saved.clone();
             next.enabled = enabled;
+            next.lan_only = lan_only.unwrap_or(saved.lan_only);
+            changed = next.lan_only != saved.lan_only;
             self.persist(&next)?;
             *saved = next;
         }
-        if enabled {
-            self.endpoint(app).await?;
-        } else {
+        if changed || !enabled {
+            self.reset_locks(&app.state::<Db>(), None)?;
+            lock(&self.channels)?.clear();
             if let Some(ep) = self.endpoint.lock().await.take() {
                 ep.close().await;
             }
+        }
+        if enabled {
+            self.endpoint(app).await?;
         }
         self.status()
     }
@@ -185,13 +247,26 @@ impl P2p {
         if let Some(e) = slot.as_ref() {
             return Ok(e.clone());
         }
-        let key = lock(&self.saved)?.key;
-        let builder = Endpoint::builder(presets::N0);
-        #[cfg(test)]
-        let builder = if self.local_only {
-            Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled)
+        let (key, lan_only, lan_port) = {
+            let saved = lock(&self.saved)?;
+            if !saved.enabled {
+                return Err("Conexiones pausadas".into());
+            }
+            (saved.key, saved.lan_only, saved.lan_port)
+        };
+        // In direct mode don't configure DNS discovery or a public relay. Keep
+        // the same UDP port on restart so paired peers can reconnect offline.
+        let builder = if lan_only {
+            let direct = Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled);
+            direct
+                .clear_ip_transports()
+                .bind_addr(std::net::SocketAddr::from((
+                    [0, 0, 0, 0],
+                    lan_port.unwrap_or(0),
+                )))
+                .map_err(|e| e.to_string())?
         } else {
-            builder
+            Endpoint::builder(presets::N0)
         };
         #[cfg(test)]
         let builder = if let Some(relay) = self.relay.clone() {
@@ -203,14 +278,23 @@ impl P2p {
         };
         let endpoint = builder
             .secret_key(SecretKey::from_bytes(&key))
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(vec![ALPN.to_vec(), transport::LIVE.to_vec()])
             .bind()
             .await
             .map_err(|e| format!("No se pudo iniciar la conexión P2P: {e}"))?;
+        if lan_only && lan_port.is_none() {
+            let mut saved = lock(&self.saved)?;
+            saved.lan_port = endpoint
+                .bound_sockets()
+                .iter()
+                .find(|a| a.is_ipv4())
+                .map(|s| s.port());
+            self.persist(&saved)?;
+        }
         let listener = endpoint.clone();
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+            let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
             while let Some(incoming) = listener.accept().await {
                 let Ok(permit) = slots.clone().try_acquire_owned() else {
                     incoming.refuse();
@@ -219,8 +303,16 @@ impl P2p {
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let _permit = permit;
+                    let Ok(Ok(connection)) =
+                        tokio::time::timeout(Duration::from_secs(10), incoming).await
+                    else {
+                        return;
+                    };
+                    if connection.alpn() == transport::LIVE {
+                        transport::serve(handle, connection).await;
+                        return;
+                    }
                     let _ = tokio::time::timeout(Duration::from_secs(40), async {
-                        let connection = incoming.await.map_err(|e| e.to_string())?;
                         let (mut send, mut recv) =
                             connection.accept_bi().await.map_err(|e| e.to_string())?;
                         let bytes = recv.read_to_end(4096).await.map_err(|e| e.to_string())?;
@@ -264,7 +356,8 @@ impl P2p {
     ) -> Result<Option<(String, Value)>> {
         // Hold the grant lock until the response is prepared: revocation cannot race with authorization.
         let mut saved = lock(&self.saved)?;
-        if !saved.enabled || req.version != 1 || req.token.len() != 64 {
+        let enabled = saved.enabled;
+        if req.version != 1 || req.token.len() != 64 {
             return Err("denied".into());
         }
         let grant = saved
@@ -277,22 +370,13 @@ impl P2p {
         {
             return Err("denied".into());
         }
-        let date = chrono::DateTime::from_timestamp(now() as i64, 0)
-            .ok_or("Fecha inválida")?
-            .format("%Y-%m-%d")
-            .to_string();
-        let data = app
-            .state::<Db>()
-            .lock()
-            .map_err(|e| e.to_string())?
-            .shared_project_document(grant.project_id, &date)
-            .map_err(|e| e.to_string())?;
-        let data = restrict_shared_document(data, &grant.permissions);
-        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_SNAPSHOT - 1024 {
-            return Err("La obra supera el tamaño admitido para compartir (32 MB)".into());
+        // A pause can race the last request before the endpoint closes.
+        // Never treat this temporary interruption as permanent revocation.
+        if !enabled {
+            return Err(transport::OFFLINE.into());
         }
-        let revision = hash(&bytes);
+        let db = app.state::<Db>();
+        let (revision, data) = live::snapshot(&*lock(&db)?, grant)?;
         grant.peer = Some(peer.into());
         grant.last_seen = Some(now());
         self.persist(&saved)?;
@@ -304,7 +388,9 @@ impl P2p {
         project_id: Uuid,
         label: String,
         permissions: SharingPermissions,
+        editors: Vec<String>,
     ) -> Result<Value> {
+        live::validate_editors(&permissions, &editors)?;
         permissions.validate().map_err(|e| e.to_string())?;
         if label.trim().is_empty() || label.len() > 200 {
             return Err("Indicá para quién es la invitación".into());
@@ -327,21 +413,27 @@ impl P2p {
         }
         self.set_enabled(app, true).await?;
         let endpoint = self.endpoint(app).await?;
-        // A relay address is needed for a ticket to work from a different network.
-        tokio::time::timeout(Duration::from_secs(15), endpoint.online())
+        let owner = if lock(&self.saved)?.lan_only {
+            transport::local_address(&endpoint).await?
+        } else {
+            // A relay address is needed for a ticket to work from a different network.
+            tokio::time::timeout(Duration::from_secs(15), endpoint.online())
             .await
             .map_err(|_| {
                 "No se pudo contactar el relay de Internet. Revisá la conexión e intentá nuevamente"
                     .to_string()
             })?;
-        let owner = endpoint.addr();
-        if owner.relay_urls().next().is_none() {
-            return Err(
-                "Todavía no hay una dirección de relay disponible. Volvé a intentar".into(),
-            );
-        }
+            let owner = endpoint.addr();
+            if owner.relay_urls().next().is_none() {
+                return Err(
+                    "Todavía no hay una dirección de relay disponible. Volvé a intentar".into(),
+                );
+            }
+            owner
+        };
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let grant = Grant {
+            editors,
             permissions,
             id: Uuid::new_v4(),
             project_id,
@@ -391,6 +483,7 @@ impl P2p {
             let id = Uuid::new_v4();
             let mut next = saved.clone();
             next.subscriptions.push(Subscription {
+                editors: vec![],
                 metadata: None,
                 id,
                 ticket,
@@ -411,17 +504,27 @@ impl P2p {
         self.sync_one(app, id).await;
         self.status()
     }
-    pub fn set_permissions(&self, id: Uuid, permissions: SharingPermissions) -> Result<Value> {
+    pub fn set_permissions(
+        &self,
+        db: &Db,
+        id: Uuid,
+        permissions: SharingPermissions,
+        editors: Vec<String>,
+    ) -> Result<Value> {
+        live::validate_editors(&permissions, &editors)?;
         permissions.validate().map_err(|e| e.to_string())?;
         let mut saved = lock(&self.saved)?;
         let mut next = saved.clone();
-        next.grants
+        let grant = next
+            .grants
             .iter_mut()
             .find(|g| g.id == id && !g.revoked)
-            .ok_or("Invitación inexistente o revocada")?
-            .permissions = permissions;
+            .ok_or("Invitación inexistente o revocada")?;
+        grant.permissions = permissions;
+        grant.editors = editors;
         self.persist(&next)?;
         *saved = next;
+        self.reset_locks(db, Some(id))?;
         drop(saved);
         self.status()
     }
@@ -459,11 +562,11 @@ impl P2p {
                     }
                 }
             };
-            rows.push(json!({"id":s.id,"project_id":s.ticket.project_id,"name":metadata["name"],"organization_name":metadata["organization_name"],"client_name":metadata["client_name"],"currency":metadata["currency"],"owner":s.ticket.owner.id.to_string(),"revision":s.revision,"received_at":metadata["received_at"],"last_checked":s.last_checked,"error":s.error.or(error),"revoked":s.revoked,"has_snapshot":has_snapshot}));
+            rows.push(json!({"id":s.id,"editors":s.editors,"project_id":s.ticket.project_id,"name":metadata["name"],"organization_name":metadata["organization_name"],"client_name":metadata["client_name"],"currency":metadata["currency"],"owner":s.ticket.owner.id.to_string(),"revision":s.revision,"received_at":metadata["received_at"],"last_checked":s.last_checked,"error":s.error.or(error),"revoked":s.revoked,"has_snapshot":has_snapshot}));
         }
         Ok(json!(rows))
     }
-    pub fn revoke(&self, id: Uuid) -> Result<Value> {
+    pub fn revoke(&self, db: &Db, id: Uuid) -> Result<Value> {
         let mut saved = lock(&self.saved)?;
         let mut next = saved.clone();
         next.grants
@@ -473,6 +576,7 @@ impl P2p {
             .revoked = true;
         self.persist(&next)?;
         *saved = next;
+        self.reset_locks(db, Some(id))?;
         drop(saved);
         self.status()
     }
@@ -482,6 +586,7 @@ impl P2p {
         next.subscriptions.retain(|s| s.id != id);
         self.persist(&next)?;
         *saved = next;
+        lock(&self.channels)?.remove(&id);
         let path = self.cache_path(id);
         if path.exists() {
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -510,7 +615,7 @@ impl P2p {
             return Err("Origen de la copia inválido".into());
         }
         Ok(
-            json!({"data":cached.data,"revision":cached.revision,"received_at":cached.received_at,"owner":cached.owner,"read_only":true,"revoked":sub.revoked,"error":sub.error}),
+            json!({"data":cached.data,"revision":cached.revision,"received_at":cached.received_at,"owner":cached.owner,"read_only":true,"editors":sub.editors,"revoked":sub.revoked,"error":sub.error}),
         )
     }
     pub async fn sync_all<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) -> Result<Value> {
@@ -535,6 +640,17 @@ impl P2p {
         self.status()
     }
     async fn sync_one<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, id: Uuid) {
+        let Ok(channel) = self.channel(id) else {
+            return;
+        };
+        let Ok(guard) = channel.try_lock() else {
+            return;
+        };
+        // Avoid competing with the open workspace for a connection or
+        // replacing a newer patch with a stale background snapshot.
+        if guard.as_ref().is_some_and(|c| c.close_reason().is_none()) {
+            return;
+        }
         let sub = match lock(&self.saved)
             .ok()
             .and_then(|s| s.subscriptions.iter().find(|s| s.id == id).cloned())
@@ -554,7 +670,8 @@ impl P2p {
             if let Some(s) = saved.subscriptions.iter_mut().find(|s| s.id == id) {
                 s.last_checked = Some(now());
                 match result {
-                    Ok(Some((revision, name))) => {
+                    Ok(Some((revision, name, editors))) => {
+                        s.editors = editors;
                         s.metadata = None;
                         s.last_sync = Some(now());
                         s.revision = Some(revision);
@@ -577,10 +694,10 @@ impl P2p {
         &self,
         app: &tauri::AppHandle<R>,
         sub: &Subscription,
-    ) -> Result<Option<(String, String)>> {
+    ) -> Result<Option<(String, String, Vec<String>)>> {
         let endpoint = self.endpoint(app).await?;
         let connection = endpoint
-            .connect(sub.ticket.owner.clone(), ALPN)
+            .connect(self.destination(sub)?, ALPN)
             .await
             .map_err(|_| {
                 "No se pudo conectar con el propietario. Se conserva la última copia recibida"
@@ -610,61 +727,68 @@ impl P2p {
             Response::Failed { message } => Err(message),
             Response::Unchanged => Ok(None),
             Response::Snapshot { revision, data } => {
-                validate_snapshot(&data, sub.ticket.project_id)?;
-                if revision != hash(&serde_json::to_vec(&data).map_err(|e| e.to_string())?) {
-                    return Err("La copia recibida no coincide con su revisión".into());
-                }
-                let name = data["project"]["name"]
-                    .as_str()
-                    .ok_or("Falta el nombre de la obra")?
-                    .to_string();
-                // Imported content is isolated from editable projects. Only the public organization is mirrored.
-                let org: cpobras_storage::organizations::Organization =
-                    serde_json::from_value(data["organization"].clone())
-                        .map_err(|e| e.to_string())?;
-                let mut profile = org.profile;
-                if profile.company_name.trim().is_empty()
-                    && profile.professional_name.trim().is_empty()
-                {
-                    profile.company_name = org.name.clone();
-                }
-                let owner = sub.ticket.owner.id.to_string();
-                let local_id = external_org_id(&owner, org.id);
-                {
-                    let db = app.state::<Db>();
-                    let mut store = db.lock().map_err(|e| e.to_string())?;
-                    let revision = org.revision.checked_add(1).ok_or("Revisión inválida")?;
-                    if store
-                        .organizations()
-                        .map_err(|e| e.to_string())?
-                        .iter()
-                        .find(|o| o.id == local_id)
-                        .is_none_or(|o| o.revision < revision)
-                    {
-                        store
-                            .apply_external_organization_snapshot(
-                                local_id, &owner, revision, &org.name, &profile,
-                            )
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-                let saved = lock(&self.saved)?;
-                if !saved.enabled || !saved.subscriptions.iter().any(|s| s.id == sub.id) {
-                    return Err("Vinculación eliminada o pausada".into());
-                }
-                atomic_json(
-                    &self.cache_path(sub.id),
-                    &Cached {
-                        owner,
-                        project_id: sub.ticket.project_id,
-                        revision: revision.clone(),
-                        received_at: now(),
-                        data,
-                    },
-                )?;
-                Ok(Some((revision, name)))
+                self.cache_snapshot(app, sub, revision, data).map(Some)
             }
         }
+    }
+    fn cache_snapshot<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        sub: &Subscription,
+        revision: String,
+        data: Value,
+    ) -> Result<(String, String, Vec<String>)> {
+        validate_snapshot(&data, sub.ticket.project_id)?;
+        let editors = serde_json::from_value(data["editors"].clone()).unwrap_or_default();
+        if revision != hash(&serde_json::to_vec(&data).map_err(|e| e.to_string())?) {
+            return Err("La copia recibida no coincide con su revisión".into());
+        }
+        let name = data["project"]["name"]
+            .as_str()
+            .ok_or("Falta el nombre de la obra")?
+            .to_string();
+        // Imported content is isolated from editable projects. Only the public organization is mirrored.
+        let org: cpobras_storage::organizations::Organization =
+            serde_json::from_value(data["organization"].clone()).map_err(|e| e.to_string())?;
+        let mut profile = org.profile;
+        if profile.company_name.trim().is_empty() && profile.professional_name.trim().is_empty() {
+            profile.company_name = org.name.clone();
+        }
+        let owner = sub.ticket.owner.id.to_string();
+        let local_id = external_org_id(&owner, org.id);
+        {
+            let db = app.state::<Db>();
+            let mut store = db.lock().map_err(|e| e.to_string())?;
+            let revision = org.revision.checked_add(1).ok_or("Revisión inválida")?;
+            if store
+                .organizations()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find(|o| o.id == local_id)
+                .is_none_or(|o| o.revision < revision)
+            {
+                store
+                    .apply_external_organization_snapshot(
+                        local_id, &owner, revision, &org.name, &profile,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let saved = lock(&self.saved)?;
+        if !saved.enabled || !saved.subscriptions.iter().any(|s| s.id == sub.id) {
+            return Err("Vinculación eliminada o pausada".into());
+        }
+        atomic_json(
+            &self.cache_path(sub.id),
+            &Cached {
+                owner,
+                project_id: sub.ticket.project_id,
+                revision: revision.clone(),
+                received_at: now(),
+                data,
+            },
+        )?;
+        Ok((revision, name, editors))
     }
 }
 fn encode_ticket(ticket: &Ticket) -> Result<String> {
@@ -749,11 +873,13 @@ pub(crate) fn start_worker<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 }
 
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use cpobras_core::{Client, Currency, Project};
     use cpobras_storage::LocalStore;
-    fn app() -> (
+    pub(super) fn app() -> (
         tempfile::TempDir,
         tauri::App<tauri::test::MockRuntime>,
         Project,
@@ -803,7 +929,7 @@ mod tests {
             })
             .unwrap();
         let mut p = P2p::load(temp.path().join("p2p")).unwrap();
-        p.local_only = true;
+        lock(&p.saved).unwrap().lan_only = relay.is_none();
         p.relay = relay;
         let app = crate::configure(tauri::test::mock_builder())
             .manage(Mutex::new(store))
@@ -834,6 +960,7 @@ mod tests {
             {
                 let mut s = lock(&o.saved).unwrap();
                 s.grants.push(Grant {
+                    editors: vec![],
                     permissions: SharingPermissions::default(),
                     id: grant_id,
                     project_id: project.id,
@@ -927,7 +1054,8 @@ mod tests {
                 accounting: false,
                 ..Default::default()
             };
-            o.set_permissions(grant_id, permissions).unwrap();
+            o.set_permissions(&owner.state::<Db>(), grant_id, permissions, vec![])
+                .unwrap();
             p.sync_all(observer.handle()).await.unwrap();
             let restricted = p.read(sub.id).unwrap();
             assert_eq!(restricted["data"]["permissions"]["price"], false);
@@ -944,7 +1072,7 @@ mod tests {
             assert_eq!(home[0]["name"], "Obra actualizada");
             assert_eq!(home[0]["client_name"], "Comitente");
             assert_eq!(home[0]["has_snapshot"], true);
-            o.revoke(grant_id).unwrap();
+            o.revoke(&owner.state::<Db>(), grant_id).unwrap();
             p.sync_all(observer.handle()).await.unwrap();
             assert!(p.read(sub.id).unwrap()["revoked"].as_bool().unwrap());
             {
@@ -996,6 +1124,7 @@ mod tests {
                     project.id,
                     "Observador por relay".into(),
                     SharingPermissions::default(),
+                    vec![],
                 )
                 .await
                 .unwrap();
