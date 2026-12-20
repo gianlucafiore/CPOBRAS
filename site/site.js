@@ -78,7 +78,7 @@ const examples = [
   {
     trade: "Revestimientos", item: "Piso cerámico", area: 12, icon: "draft",
     supplies: [["Cerámicos", 1.1, "m²"], ["Adhesivo", 4, "kg"]],
-    pins: [[291, 332], [503, 474], [515, 521]],
+    pins: [[291, 332], [560, 471], [527, 480]],
   },
 ];
 
