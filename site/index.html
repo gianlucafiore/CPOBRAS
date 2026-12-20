@@ -3,41 +3,179 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="CP Obras es una aplicación de escritorio para cómputos, presupuestos, planificación y gestión de obras en Argentina.">
-  <meta name="theme-color" content="#102d29">
+  <meta name="description" content="Calculá materiales, armá presupuestos y planificá la ejecución de tus obras en equipo. CP Obras es una aplicación de escritorio para Windows, macOS y Linux.">
+  <meta name="theme-color" content="#fafbf7">
   <title>CP Obras · Cómputo, presupuesto y gestión de obra</title>
   <link rel="icon" href="./yacare.webp" type="image/webp">
+  <link rel="preload" href="./fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <script defer src="./site.js"></script>
 </head>
 <body>
   <a class="skip" href="#contenido">Saltar al contenido</a>
   <header class="top">
     <div class="wrap nav">
-      <a class="brand" href="#contenido"><img src="./yacare.webp" width="38" height="38" alt=""> CP Obras</a>
-      <nav aria-label="Principal">
+      <a class="brand" href="#contenido"><img src="./yacare.webp" width="40" height="40" alt="">CP Obras</a>
+      <nav id="menu" aria-label="Principal">
         <a href="#funciones">Funciones</a>
-        <a href="#presupuesto">Presupuestos</a>
+        <a href="#presupuesto">Presupuesto</a>
         <a href="#capturas">Capturas</a>
         <a href="#contribuir">Contribuir</a>
       </nav>
-      <a class="nav-download" href="#descargar">Descargar <span aria-hidden="true">↓</span></a>
+      <div class="nav-actions">
+        <a class="github" href="https://github.com/gianlucafiore/CPOBRAS" aria-label="CP Obras en GitHub">
+          <svg aria-hidden="true"><use href="./icons.svg#github"/></svg>
+        </a>
+        <a class="button nav-download" href="#descargar">Descargar <svg aria-hidden="true"><use href="./icons.svg#download"/></svg></a>
+        <button type="button" id="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="Menú" hidden>
+          <svg aria-hidden="true"><use href="./icons.svg#menu"/></svg>
+        </button>
+      </div>
     </div>
   </header>
   <main id="contenido">
-    <section class="hero">
+    <section class="hero" aria-labelledby="titular">
       <div class="wrap hero-grid">
-        <div>
-          <p class="eyebrow">Software de obra para Argentina</p>
-          <h1>Del presupuesto al seguimiento de obra</h1>
-          <p class="lede">Computá cantidades, armá precios y planificá la ejecución en una aplicación de escritorio. Empezá con una planilla corta y agregá detalle a medida que lo necesites.</p>
+        <div class="pitch">
+          <p class="eyebrow">Cómputo y gestión de obra</p>
+          <h1 id="titular">Tu obra,<br><em>en números<span>.</span></em></h1>
+          <p class="lede">Calculá insumos, armá presupuestos y planificá la ejecución de tus obras en equipo, desde una sola aplicación de escritorio.</p>
           <div class="actions">
-            <a class="button primary" href="#descargar">Descargar CP Obras</a>
-            <a class="button secondary" href="#presupuesto">Ver un presupuesto</a>
+            <a class="button primary" href="#descargar"><svg aria-hidden="true"><use href="./icons.svg#download"/></svg>Descargar gratis</a>
+            <a class="button secondary" href="#presupuesto">Ver ejemplo <svg aria-hidden="true"><use href="./icons.svg#arrow"/></svg></a>
           </div>
-          <p class="platforms">Windows · macOS · Linux</p>
+          <ul class="platforms" aria-label="Disponible para">
+            <li><svg aria-hidden="true"><use href="./icons.svg#windows"/></svg>Windows</li>
+            <li><svg aria-hidden="true"><use href="./icons.svg#apple"/></svg>macOS</li>
+            <li><svg aria-hidden="true"><use href="./icons.svg#linux"/></svg>Linux</li>
+          </ul>
+        </div>
+        <figure class="scene" aria-label="Cómputo de obra de ejemplo">
+          <div class="drawing">
+            <img src="./obra.webp" width="1536" height="1024" fetchpriority="high" alt="Ilustración arquitectónica de una casa de dos plantas en construcción">
+            <svg class="leaders" viewBox="0 0 900 600" aria-hidden="true">
+              <g><path d="M186 102V156L350 242" pathLength="1"/><circle cx="350" cy="242" r="7"/></g>
+              <g><path d="M764 282H599L481 390" pathLength="1"/><circle cx="481" cy="390" r="7"/></g>
+              <g><path d="M285 518H533L585 483" pathLength="1"/><circle cx="585" cy="483" r="7"/></g>
+            </svg>
+          </div>
+          <div class="note trade">
+            <span class="stamp"><svg aria-hidden="true"><use href="./icons.svg#layers"/></svg></span>
+            <div><span class="caption">Rubro</span><strong id="trade-name">Albañilería</strong></div>
+          </div>
+          <div class="note item">
+            <span class="stamp"><svg aria-hidden="true"><use href="./icons.svg#bricks"/></svg></span>
+            <div><span class="caption">Partida</span><strong id="item-name">Muro de ladrillo</strong></div>
+            <span class="measure" id="surface">48 m²</span>
+          </div>
+          <div class="note materials">
+            <span class="caption"><svg aria-hidden="true"><use href="./icons.svg#box"/></svg>Insumos</span>
+            <dl>
+              <div><dt>Ladrillo hueco</dt><dd>720 u</dd></div>
+              <div><dt>Cemento</dt><dd>240 kg</dd></div>
+            </dl>
+          </div>
+          <figcaption class="controls" hidden>
+            <div class="examples" role="group" aria-label="Elegir rubro">
+              <button type="button" aria-label="Albañilería" aria-pressed="true"></button>
+              <button type="button" aria-label="Estructura" aria-pressed="false"></button>
+              <button type="button" aria-label="Revestimientos" aria-pressed="false"></button>
+            </div>
+            <button type="button" id="motion-toggle" aria-label="Pausar animación">
+              <svg aria-hidden="true"><use href="./icons.svg#pause"/></svg>
+            </button>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="wrap section functions" id="funciones">
+      <p class="eyebrow">Funciones</p>
+      <h2>Del primer cálculo a la entrega<span>.</span></h2>
+      <div class="features">
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#draft"/></svg>
+          <h3>Cómputos y presupuestos</h3>
+          <p>Organizá partidas por rubro, calculá metrados con fórmulas y compará versiones del presupuesto.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PATTERNS_AND_PRICES.md">Patrones y precios <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#cost"/></svg>
+          <h3>Costos y cotizaciones</h3>
+          <p>Reutilizá análisis de costos unitarios, compará proveedores y armá precios en pesos o dólares.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PRICE_DETERMINATION.md">Determinación de precio <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#schedule"/></svg>
+          <h3>Planificación</h3>
+          <p>Vinculá partidas con tareas. Seguí los plazos, las dependencias y la ruta crítica en Gantt y PERT.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PLANNING.md">Guía de planificación <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#people"/></svg>
+          <h3>Trabajo en equipo</h3>
+          <p>Compartí la obra por P2P con permisos de lectura y edición por equipo. Los datos quedan en tu PC.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/P2P.md">Vinculación P2P <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#box"/></svg>
+          <h3>Compras y ejecución</h3>
+          <p>Controlá pedidos, acopios y subcontratos. Registrá el avance diario en el libro de obra.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/SITE_BOOK_AND_PROCUREMENT.md">Libro de obra y compras <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#certificate"/></svg>
+          <h3>Certificaciones y finanzas</h3>
+          <p>Emití certificados de avance, aplicá índices de ajuste y proyectá cobros y pagos.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/FINANCIAL_PLANNING.md">Previsión financiera <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#print"/></svg>
+          <h3>Presentación y entrega</h3>
+          <p>Prepará una cotización en PDF o Excel para el cliente y conservá el detalle de costos para tu equipo.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PRINTING.md">Impresión y exportación <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./icons.svg#spark"/></svg>
+          <h3>Asistente de IA opcional</h3>
+          <p>Revisá propuestas de partidas, insumos y rendimientos. Usá tu propia clave de API y controlá los cargos del proveedor.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS#asistente-ia-por-api-opcional">Configuración y alcance <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+        </article>
+      </div>
+    </section>
+
+    <section class="budget section" id="presupuesto">
+      <div class="wrap budget-grid">
+        <div class="budget-copy">
+          <p class="eyebrow">Presupuesto de ejemplo</p>
+          <h2>¿Cuánto cuesta renovar un baño?</h2>
+          <p class="intro">Seguí una partida de 12 m² de cerámicos desde las medidas hasta el precio de venta. Los consumos e importes son ilustrativos.</p>
+          <div class="steps">
+            <details name="pasos" open>
+              <summary>01 <strong>Estimación rápida</strong><svg aria-hidden="true"><use href="./icons.svg#down"/></svg></summary>
+              <div class="step-body"><p>En <b>Proyecto → Nuevo presupuesto</b>, agregá el rubro <b>Revestimientos</b> y la partida <b>Colocación de cerámicos</b>. Cargá la unidad, la cantidad y el precio unitario manual.</p><p class="calculation">12 m² × $12.000/m² = <strong>$144.000</strong></p><p>Con el retiro y la instalación de la tabla, el costo directo de la refacción es <b>$225.000</b>.</p></div>
+            </details>
+            <details name="pasos">
+              <summary>02 <strong>Cómputo con medidas</strong><svg aria-hidden="true"><use href="./icons.svg#down"/></svg></summary>
+              <div class="step-body"><p>En <b>Metrados</b>, cargá las superficies por separado. Así podés revisar de dónde sale la cantidad y actualizarla si cambia una medida.</p><ul><li>Pared A · 2,50 × 2,40 m = 6,00 m².</li><li>Pared B · 3,20 × 2,40 m = 7,68 m².</li><li>Descuento por abertura · 0,80 × 2,10 m = 1,68 m².</li></ul><p class="calculation">6,00 + 7,68 − 1,68 = <strong>12,00 m²</strong></p><p>Podés guardar el cómputo como patrón y reutilizar sus fórmulas en otra obra.</p></div>
+            </details>
+            <details name="pasos">
+              <summary>03 <strong>ACU y precio de venta</strong><svg aria-hidden="true"><use href="./icons.svg#down"/></svg></summary>
+              <div class="step-body"><p>En <b>Insumos</b> de la partida, asigná materiales y mano de obra por cada m² colocado. El análisis de costos unitarios (ACU) multiplica cada consumo por su precio y suma los parciales.</p>
+                <table><caption>Composición por m² colocado</caption><thead><tr><th scope="col">Insumo</th><th scope="col">Consumo × precio</th><th scope="col">Parcial</th></tr></thead><tbody>
+                  <tr><th scope="row">Cerámicos</th><td>1,10 m² × $6.000/m²</td><td>$6.600</td></tr>
+                  <tr><th scope="row">Adhesivo</th><td>4 kg × $350/kg</td><td>$1.400</td></tr>
+                  <tr><th scope="row">Mano de obra</th><td>0,50 h × $8.000/h</td><td>$4.000</td></tr>
+                </tbody><tfoot><tr><th colspan="2" scope="row">Costo unitario</th><td>$12.000</td></tr></tfoot></table>
+                <p>El cerámico incluye un 10% de desperdicio en el consumo. Con 12 m² medidos, la partida sigue dando <b>$144.000</b>.</p>
+                <p>En <b>Determinación de precio</b>, aplicá, por ejemplo, 10% de gastos generales sobre el costo directo de la obra y 15% de utilidad sobre el subtotal. Elegí la base de cada concepto según tu presupuesto.</p>
+                <p class="calculation">$225.000 + $22.500 + $37.125 = <strong>$284.625 antes de impuestos</strong></p>
+                <p>Revisá el resultado y exportá la cotización para el cliente. Podés vincular las partidas con el cronograma y usar el presupuesto como base para certificar avances.</p>
+              </div>
+            </details>
+          </div>
         </div>
         <figure class="sheet">
-          <figcaption><span>Presupuesto de ejemplo</span><strong>Refacción de un baño</strong></figcaption>
+          <figcaption><strong>Refacción de un baño</strong><span>ARS</span></figcaption>
           <table>
             <thead><tr><th scope="col">Partida</th><th scope="col">Cantidad</th><th scope="col">Importe</th></tr></thead>
             <tbody>
@@ -47,56 +185,24 @@
             </tbody>
             <tfoot><tr><th scope="row" colspan="2">Costo directo</th><td>$225.000</td></tr></tfoot>
           </table>
-          <p>Importes ilustrativos en pesos argentinos.</p>
+          <div class="supplies">
+            <h3><svg aria-hidden="true"><use href="./icons.svg#box"/></svg> Insumos para 12 m²</h3>
+            <dl>
+              <div><dt>Cerámicos</dt><dd>13,20 m²</dd></div>
+              <div><dt>Adhesivo</dt><dd>48 kg</dd></div>
+              <div><dt>Mano de obra</dt><dd>6 h</dd></div>
+            </dl>
+          </div>
         </figure>
       </div>
     </section>
 
-    <section class="wrap section" id="funciones">
-      <h2>¿Para qué podés usar CP Obras?</h2>
-      <p class="intro">Para cotizar una refacción, preparar una oferta por rubros o dirigir una obra con compras, avances y certificaciones. Está pensado para profesionales de arquitectura, contratistas y equipos de obra.</p>
-      <div class="features">
-        <article><h3>Cómputos y presupuestos</h3><p>Organizá rubros, subrubros, partidas y metrados con fórmulas. Compará versiones, reutilizá patrones de otras obras y trabajá con Excel, CSV o JSON según la operación.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PATTERNS_AND_PRICES.md">Patrones y precios</a></article>
-        <article><h3>Costos y cotizaciones</h3><p>Armá bibliotecas de insumos y análisis de costos unitarios. Usá listas e historial de precios, rendimientos, desperdicios y conversiones con cotización explícita. Sumá gastos, utilidad, honorarios, aportes e impuestos según corresponda.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PRICE_DETERMINATION.md">Determinación de precio</a></article>
-        <article><h3>Planificación</h3><p>Vinculá partidas con tareas, recursos e hitos. Organizá dependencias y tramos con Gantt y PERT, y seguí calendario, holguras, ruta crítica y curva S.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PLANNING.md">Guía de planificación</a></article>
-        <article><h3>Compras y ejecución</h3><p>Registrá compras, stock, materiales, acopios, producción y subcontratos. Usá el libro de obra y consultá el avance a una fecha de corte.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/SITE_BOOK_AND_PROCUREMENT.md">Libro de obra y compras</a></article>
-        <article><h3>Certificaciones y finanzas</h3><p>Prepará y emití certificados, aplicá índices como CAC o IPC según el convenio y registrá anticipos y adicionales. Proyectá cobros, pagos y capital necesario, y controlá el fondo de obra.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/FINANCIAL_PLANNING.md">Previsión financiera</a></article>
-        <article><h3>Proyectos y colaboración</h3><p>Administrá clientes, proveedores, organizaciones, contratos y legajos. Guardá los datos en una base local SQLite y generá copias. Invitá a otras PC por P2P para trabajar en la misma obra y elegí qué puede consultar y editar cada equipo.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/P2P.md">Vinculación P2P</a></article>
-        <article><h3>Presentación y entrega</h3><p>Generá PDF o Excel para el cliente, una versión interna con costos o una planilla de incidencias. Elegí qué conceptos mostrar por separado en la cotización.</p><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/docs/PRINTING.md">Impresión y exportación</a></article>
-        <article><h3>Asistente de IA opcional</h3><p>Prepará partidas, insumos, rendimientos y metrados con OpenAI o Claude. Usá tu propia clave de API y revisá las propuestas antes de incorporarlas. Las consultas autorizadas pueden generar cargos del proveedor.</p><a href="https://github.com/gianlucafiore/CPOBRAS#asistente-ia-por-api-opcional">Configuración y alcance</a></article>
-      </div>
-    </section>
-
-    <section class="budget section" id="presupuesto">
-      <div class="wrap">
-        <h2>Un mismo presupuesto, tres niveles de detalle</h2>
-        <p class="intro">Seguí la colocación de cerámicos del ejemplo. Los valores en ARS y los consumos son ficticios.</p>
-        <div class="steps">
-          <details open>
-            <summary>01 <strong>Estimación rápida</strong></summary>
-            <div class="step-body"><p>En <b>Proyecto → Nuevo presupuesto</b>, agregá el rubro <b>Revestimientos</b> y la partida <b>Colocación de cerámicos</b>. Cargá la unidad, la cantidad y el precio unitario manual.</p><p class="calculation">12 m² × $12.000/m² = <strong>$144.000</strong></p><p>Con el retiro y la instalación de la tabla, el costo directo de la refacción es <b>$225.000</b>.</p></div>
-          </details>
-          <details>
-            <summary>02 <strong>Cómputo con medidas</strong></summary>
-            <div class="step-body"><p>En <b>Metrados</b>, cargá las superficies por separado. Así podés revisar de dónde sale la cantidad y actualizarla si cambia una medida.</p><ul><li>Pared A: 2,50 × 2,40 m = 6,00 m².</li><li>Pared B: 3,20 × 2,40 m = 7,68 m².</li><li>Descuento por abertura: 0,80 × 2,10 m = 1,68 m².</li></ul><p class="calculation">6,00 + 7,68 − 1,68 = <strong>12,00 m²</strong></p><p>Podés guardar el cómputo como patrón y reutilizar sus fórmulas en otra obra.</p></div>
-          </details>
-          <details>
-            <summary>03 <strong>ACU y precio de venta</strong></summary>
-            <div class="step-body"><p>En <b>Insumos</b> de la partida, asigná materiales y mano de obra por cada m² colocado. El análisis de costos unitarios (ACU) multiplica cada consumo por su precio y suma los parciales.</p>
-              <table><caption>Composición por m² colocado</caption><thead><tr><th scope="col">Insumo</th><th scope="col">Consumo × precio</th><th scope="col">Parcial</th></tr></thead><tbody>
-                <tr><th scope="row">Cerámicos</th><td>1,10 m² × $6.000/m²</td><td>$6.600</td></tr>
-                <tr><th scope="row">Adhesivo</th><td>4 kg × $350/kg</td><td>$1.400</td></tr>
-                <tr><th scope="row">Mano de obra</th><td>0,50 h × $8.000/h</td><td>$4.000</td></tr>
-              </tbody><tfoot><tr><th colspan="2" scope="row">Costo unitario</th><td>$12.000</td></tr></tfoot></table>
-              <p>El cerámico incluye un 10% de desperdicio en el consumo. Con 12 m² medidos, la partida sigue dando <b>$144.000</b>.</p><p>En <b>Determinación de precio</b>, aplicá, por ejemplo, 10% de gastos generales sobre el costo directo de la obra y 15% de utilidad sobre el subtotal. Elegí la base de cada concepto según tu presupuesto.</p><p class="calculation">$225.000 + $22.500 + $37.125 = <strong>$284.625 antes de impuestos</strong></p><p>Revisá el resultado y exportá la cotización para el cliente. Podés vincular las partidas con el cronograma y usar el presupuesto como base para certificar avances.</p></div>
-          </details>
-        </div>
-      </div>
-    </section>
-
     <section class="wrap section" id="capturas">
-      <h2>CP Obras en pantalla</h2>
+      <p class="eyebrow">Capturas</p>
+      <h2>CP Obras en pantalla<span>.</span></h2>
+      <div class="gallery-switch" hidden aria-label="Elegir captura" role="group"></div>
       <div class="gallery">
+
           <figure>
             <a href="./capturas/proyecto.webp" aria-label="Ampliar captura de Proyecto">
               <img src="./capturas/proyecto.webp" alt="Ficha de la obra, mapa, lista de presupuestos y legajos" width="1919" height="908" loading="lazy" decoding="async">
@@ -136,28 +242,57 @@
       </div>
     </section>
 
-    <section class="wrap section download" id="descargar">
-      <div><h2>Descargá CP Obras</h2><p class="intro">Elegí la descarga portable para tu sistema en la última publicación de GitHub. Abrí la aplicación y creá una obra desde Inicio para armar tu primer presupuesto.</p></div>
-      <div>
+    <dialog id="viewer" aria-labelledby="viewer-title">
+      <form method="dialog">
+        <strong id="viewer-title"></strong>
+        <button aria-label="Cerrar captura"><svg aria-hidden="true"><use href="./icons.svg#close"/></svg></button>
+      </form>
+      <div class="zoom"></div>
+    </dialog>
+    <section class="download section" id="descargar">
+      <div class="wrap download-grid">
+        <div>
+          <p class="eyebrow">Aplicación de escritorio</p>
+          <h2>Descargá CP Obras<span>.</span></h2>
+          <p class="intro">Elegí la versión portable para tu equipo en GitHub. Al abrir la aplicación, creá una obra o probá la base de ejemplo.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/gianlucafiore/CPOBRAS/releases/latest">Ir a la última versión <svg aria-hidden="true"><use href="./icons.svg#external"/></svg></a>
+            <a class="text-link" href="https://github.com/gianlucafiore/CPOBRAS/raw/main/examples/cpobras-modelo.sqlite">Base de ejemplo <svg aria-hidden="true"><use href="./icons.svg#download"/></svg></a>
+          </div>
+        </div>
         <ul class="systems">
-          <li><strong>Windows 10/11</strong><span>EXE x86-64 · requiere WebView2</span></li>
-          <li><strong>macOS</strong><span>ZIP · Apple Silicon e Intel</span></li>
-          <li><strong>Linux</strong><span>AppImage x86-64 · dale permiso de ejecución</span></li>
+          <li><svg aria-hidden="true"><use href="./icons.svg#windows"/></svg><strong>Windows 10/11</strong><span>EXE x86-64 · Requiere WebView2</span></li>
+          <li><svg aria-hidden="true"><use href="./icons.svg#apple"/></svg><strong>macOS</strong><span>ZIP · Apple Silicon o Intel</span></li>
+          <li><svg aria-hidden="true"><use href="./icons.svg#linux"/></svg><strong>Linux</strong><span>AppImage x86-64 · Habilitá la ejecución</span></li>
         </ul>
-        <a class="button dark" href="https://github.com/gianlucafiore/CPOBRAS/releases/latest">Ir a la última versión <span aria-hidden="true">↗</span></a>
       </div>
     </section>
 
-    <section class="support section" id="contribuir">
-      <div class="wrap">
-        <h2>Contribuí al proyecto</h2>
-        <div class="support-grid">
-          <article><h3>Desarrollo y comentarios</h3><p>Si encontrás un error, contá qué hiciste, qué esperabas, qué ocurrió y qué versión y sistema usás. También podés proponer mejoras o enviar un pull request con código o documentación.</p><div class="actions"><a href="https://github.com/gianlucafiore/CPOBRAS/issues">Ver y abrir issues ↗</a><a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/CONTRIBUTING.md">Guía para contribuir ↗</a></div></article>
-          <article id="patrocinio"><h3>GitHub Sponsors</h3><p>El patrocinio económico de CP Obras está pendiente de activación. Mientras tanto, podés apoyar el desarrollo con reportes, ideas y aportes al repositorio.</p><a href="https://github.com/gianlucafiore/CPOBRAS">Ver el proyecto en GitHub ↗</a></article>
-        </div>
+    <section class="wrap section support" id="contribuir">
+      <p class="eyebrow">Comunidad</p>
+      <h2>Contribuí al proyecto<span>.</span></h2>
+      <div class="support-grid">
+        <article>
+          <h3>Desarrollo y comentarios</h3>
+          <p>Proponé mejoras, contribuí con código o reportá un problema. Si encontraste un error, indicá los pasos, la versión y el sistema que usás.</p>
+          <div class="actions">
+            <a href="https://github.com/gianlucafiore/CPOBRAS/issues">Reportar un problema ↗</a>
+            <a href="https://github.com/gianlucafiore/CPOBRAS/blob/main/CONTRIBUTING.md">Guía para contribuir ↗</a>
+          </div>
+        </article>
+        <article id="patrocinio">
+          <h3>GitHub Sponsors</h3>
+          <p>El patrocinio económico de CP Obras está pendiente de activación. Mientras tanto, podés apoyar el desarrollo con ideas y aportes al repositorio.</p>
+          <a href="https://github.com/gianlucafiore/CPOBRAS">Ver el proyecto en GitHub ↗</a>
+        </article>
       </div>
     </section>
   </main>
-  <footer><div class="wrap"><a class="brand" href="#contenido"><img src="./yacare.webp" width="34" height="34" alt=""> CP Obras</a><a href="https://github.com/gianlucafiore/CPOBRAS">Repositorio y documentación ↗</a></div></footer>
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#contenido"><img src="./yacare.webp" width="34" height="34" alt="">CP Obras</a>
+      <a href="https://github.com/gianlucafiore/CPOBRAS">Repositorio y documentación ↗</a>
+    </div>
+  </footer>
 </body>
 </html>
